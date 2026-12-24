@@ -6,7 +6,7 @@ English | [中文说明](#中文说明)
 
 ## What it does
 
-1. Pending review. Every staged memory or skill write appears as a record with a per operation diff. Approve or reject a whole record, or tick individual operations and approve only those. Approve all and reject all are one click away.
+1. Pending review. Every staged memory or skill write appears as a record with a per operation diff. Approve or reject a whole record, or tick individual operations and approve only those. Approve all and reject all are one click away. Staged content can be amended in place: open an operation, edit its text, save to re-stage under the same record id, then approve. Skill frontmatter is YAML checked on save, so a broken staged write is fixable instead of reject only.
 2. Memory editor. View both builtin memory targets with character budget gauges. Add, replace, or remove entries directly. Edits are checked against the on disk state, so concurrent agent writes surface as conflicts instead of silent overwrites.
 3. Skill manager. Browse skill packages and their sub files. Read source or rendered preview, edit files, create new skills, archive, restore, or delete. Destructive actions ask for confirmation.
 4. History. A unified timeline built from the skill curator ledger and the plugin's own memory journal. Open any change as a diff and restore the prior state in one click. Restores are blocked when the target changed after the snapshot, with an explicit force option.
@@ -49,7 +49,7 @@ English | [中文说明](#中文说明)
 
 Hermes 桌面端的记忆与技能审查看板插件。左侧功能栏直接进入，四个页签覆盖完整管理闭环。
 
-1. 待批准。后台模型暂存的每一条记忆或技能写入都以记录形式列出，逐操作展示 diff。可整条批准或拒绝，也可勾选部分操作只批准勾选内容，支持一键全部批准与全部拒绝。
+1. 待批准。后台模型暂存的每一条记忆或技能写入都以记录形式列出，逐操作展示 diff。可整条批准或拒绝，也可勾选部分操作只批准勾选内容，支持一键全部批准与全部拒绝。待批内容可直接修改：展开操作编辑文本，保存后以原记录 ID 重新暂存，再批准。技能 frontmatter 保存时做 YAML 校验，内容缺陷可修复而非只能拒绝。
 2. 记忆。查看两类内置记忆的字符预算占用，直接新增、替换、删除条目。写入前比对磁盘状态，与代理并发写入的冲突会明确提示，不会静默覆盖。
 3. 技能。浏览技能包与子文件，源码与渲染预览切换，直接编辑、新建、归档、恢复、删除。危险操作均有确认。
 4. 历史。合并技能审计账本与插件记忆日志的时间线，任意变更可看 diff 并一键恢复到此变更前。目标在快照之后被改动时会阻止恢复，需显式强制。

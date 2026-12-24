@@ -209,7 +209,37 @@ function MarkdownView({ text }) {
 
 // ------------------------------------------------------------------ pending tab
 
-function OpView({ op, total, subsystem, checked, onToggle, t }) {
+function OpView({ op, total, subsystem, recId, checked, onToggle, t }) {
+  const [editing, setEditing] = useState(false)
+  const [draft, setDraft] = useState('')
+  const [editErr, setEditErr] = useState('')
+  const [saving, setSaving] = useState(false)
+  const startEdit = useCallback(() => {
+    setDraft(op.edit_value || '')
+    setEditErr('')
+    setEditing(true)
+  }, [op.edit_value])
+  const saveEdit = useCallback(async () => {
+    setSaving(true)
+    setEditErr('')
+    try {
+      const res = await rest('/pending/edit', {
+        method: 'POST',
+        body: { id: recId, subsystem, index: op.index, content: draft },
+      })
+      if (res && res.ok) {
+        setEditing(false)
+        invalidateAll()
+        notifyOk(t('opEdited'))
+      } else {
+        setEditErr(errText(res && res.error))
+      }
+    } catch (e) {
+      setEditErr(errText(e))
+    } finally {
+      setSaving(false)
+    }
+  }, [recId, subsystem, op.index, draft, t])
   const actionKey = 'op_' + op.action
   const actionLabel = t(actionKey) === actionKey ? op.action : t(actionKey)
   const head = jsxs('div', {
@@ -223,10 +253,45 @@ function OpView({ op, total, subsystem, checked, onToggle, t }) {
         ? jsx(Badge, { variant: 'warn', size: 'xs', children: t('dependsOn', op.depends_on + 1) })
         : null,
       op.unpinned ? jsx(Badge, { variant: 'destructive', size: 'xs', children: t('unpinnedBadge') }) : null,
+      op.editable && !editing
+        ? jsx(Tip, {
+            label: t('editOp'),
+            children: jsx(Button, {
+              variant: 'ghost', size: 'icon-xs', onClick: startEdit,
+              'aria-label': t('editOp'),
+              children: jsx(icons.Pencil, { className: 'size-3.5' }),
+            }),
+          })
+        : null,
     ],
   })
   let body = null
-  if (subsystem === 'skills') {
+  if (editing) {
+    body = jsxs('div', {
+      className: 'flex flex-col gap-1.5',
+      children: [
+        jsx(Textarea, {
+          value: draft,
+          rows: 12,
+          autoFocus: true,
+          onChange: e => setDraft(e.target.value),
+          className: 'font-mono text-[0.7rem] leading-4',
+          'aria-label': t('editOp'),
+        }),
+        editErr
+          ? jsx('div', { className: 'whitespace-pre-wrap text-[0.68rem] leading-4 text-(--ui-diff-remove-foreground)', children: editErr })
+          : null,
+        jsxs('div', {
+          className: 'flex flex-wrap items-center gap-1.5',
+          children: [
+            jsx(Button, { size: 'xs', disabled: saving, onClick: saveEdit, children: t('saveOp') }),
+            jsx(Button, { size: 'xs', variant: 'ghost', disabled: saving, onClick: () => setEditing(false), children: t('cancelEdit') }),
+            jsx('span', { className: 'text-[0.65rem] text-(--ui-text-quaternary)', children: t('editPendingHint') }),
+          ],
+        }),
+      ],
+    })
+  } else if (subsystem === 'skills') {
     body = jsx(DiffView, { text: op.diff })
   } else if (op.action === 'add') {
     body = jsx(TintBlock, { kind: 'add', label: t('entryAfter'), text: op.content || '' })
@@ -283,6 +348,7 @@ function RecordRow({ rec, onApprove, onReject, busy, t }) {
                   jsx(Badge, { variant: originAuto ? 'warn' : 'outline', size: 'xs', children: originAuto ? t('originAuto') : t('originForeground') }),
                   rec.destructive ? jsx(Badge, { variant: 'destructive', size: 'xs', children: t('destructiveBadge') }) : null,
                   rec.unpinned ? jsx(Badge, { variant: 'destructive', size: 'xs', children: t('unpinnedBadge') }) : null,
+                  rec.edited_at ? jsx(Badge, { variant: 'outline', size: 'xs', children: t('editedBadge') }) : null,
                   jsx('span', { className: 'font-mono text-[0.65rem] text-(--ui-text-quaternary)', children: rec.id }),
                   jsx('span', { className: 'text-[0.65rem] text-(--ui-text-quaternary)', children: relativeTime(rec.created_at * 1000) }),
                 ],
@@ -323,7 +389,7 @@ function RecordRow({ rec, onApprove, onReject, busy, t }) {
             children: [
               jsx('div', { className: 'text-[0.65rem] text-(--ui-text-tertiary)', children: t('selectOpsHint') }),
               ...rec.ops.map(op => jsx(OpView, {
-                op, total: rec.op_count, subsystem: rec.subsystem,
+                op, total: rec.op_count, subsystem: rec.subsystem, recId: rec.id,
                 checked: effective.includes(op.index), onToggle: toggleOp, t,
               }, op.index)),
             ],
@@ -1350,6 +1416,13 @@ const ZH = {
   act_restore: '恢复',
   act_approve: '批准',
   act_reject: '拒绝',
+  act_edit_pending: '改待批',
+  editOp: '编辑内容',
+  saveOp: '保存',
+  cancelEdit: '取消',
+  opEdited: '已保存，diff 已刷新',
+  editPendingHint: '保存即重新暂存，批准时写入修改后的内容',
+  editedBadge: '已编辑',
   act_gate: '门禁',
   act_pre_rollback: '回滚快照',
   act_add: '新增',
@@ -1484,6 +1557,13 @@ const EN = {
   act_restore: 'restore',
   act_approve: 'approve',
   act_reject: 'reject',
+  act_edit_pending: 'edit staged',
+  editOp: 'Edit content',
+  saveOp: 'Save',
+  cancelEdit: 'Cancel',
+  opEdited: 'Saved. Diff refreshed.',
+  editPendingHint: 'Saving re-stages the record; approval writes the edited content.',
+  editedBadge: 'edited',
   act_gate: 'gate',
   act_pre_rollback: 'pre-rollback',
   act_add: 'add',

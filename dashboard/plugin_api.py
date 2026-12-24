@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 PLUGIN_ID = "memory-skill-board"
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 _JOURNAL_LOCK = threading.Lock()
 _MAX_JOURNAL_BYTES = 2 * 1024 * 1024
@@ -283,6 +283,37 @@ def _target_state(store, target: str) -> dict[str, Any]:
     }
 
 
+def _editable_field(subsystem: str, op: dict) -> Optional[str]:
+    """Which raw payload field carries the amendable text of an op, if any.
+    Destructive ops (remove/delete/remove_file) and match keys stay untouched."""
+    a = op.get("action", "")
+    if subsystem == "memory":
+        if a in ("add", "replace", "patch"):
+            if "content" in op:
+                return "content"
+            if "new_text" in op:
+                return "new_text"
+        return None
+    if a in ("create", "write_file", "edit", "patch"):
+        if op.get("content") is not None:
+            return "content"
+        if "new_string" in op:
+            return "new_string"
+    return None
+
+
+def _frontmatter_error(content: str) -> Optional[str]:
+    """Pre-check a SKILL.md rewrite with the core's own frontmatter validator
+    (same rules the apply path enforces), so a broken staged write is fixable
+    in the editor instead of reject only."""
+    try:
+        from tools.skill_manager_tool import _validate_frontmatter
+        return _validate_frontmatter(content)
+    except Exception:
+        logger.debug("frontmatter pre-check unavailable", exc_info=True)
+        return None
+
+
 def _memory_ops(payload: dict[str, Any]) -> list[dict[str, Any]]:
     """Per-op view of a staged memory write, with the pinned entry and the
     exact text a patch/replace would leave behind."""
@@ -322,6 +353,11 @@ def _memory_ops(payload: dict[str, Any]) -> list[dict[str, Any]]:
             e["matched_entry"] = matched
             if not matched:
                 e["unpinned"] = True
+        field = _editable_field("memory", op)
+        if field:
+            e["editable"] = True
+            e["edit_field"] = field
+            e["edit_value"] = op.get(field) or ""
         out.append(e)
     return out
 
@@ -380,6 +416,11 @@ def _skill_ops(payload: dict[str, Any]) -> list[dict[str, Any]]:
             e["depends_on"] = created[name]
         if a == "create":
             created[name] = i
+        field = _editable_field("skills", op)
+        if field:
+            e["editable"] = True
+            e["edit_field"] = field
+            e["edit_value"] = op.get(field) or ""
         out.append(e)
         try:
             wa._fold_staged(staged, a, name, op)
@@ -403,6 +444,8 @@ def _pending_record(rec: dict[str, Any]) -> dict[str, Any]:
         "ops": ops, "op_count": len(ops),
         "destructive": any(o.get("destructive") for o in ops),
         "unpinned": any(o.get("unpinned") for o in ops),
+        "edited_at": rec.get("edited_at", 0),
+        "edit_count": rec.get("edit_count", 0),
     }
 
 
@@ -495,6 +538,13 @@ class Decision(BaseModel):
 
 class DecideBody(BaseModel):
     decisions: list[Decision]
+
+
+class PendingEdit(BaseModel):
+    id: str
+    subsystem: str
+    index: int
+    content: str
 
 
 class MemoryEdit(BaseModel):
@@ -596,6 +646,50 @@ def decide(body: DecideBody):
             continue
         results.append(_apply_approve(rec, d.ops))
     return {"ok": True, "results": results}
+
+
+@router.post("/pending/edit")
+@_endpoint
+def pending_edit(body: PendingEdit):
+    """Amend a staged write in place (git-style staging edit). Keeps the record
+    id, rewrites only the amendable text field, and journals the amendment."""
+    wa = _wa()
+    if body.subsystem not in ("memory", "skills"):
+        return {"ok": False, "error": "invalid subsystem"}
+    if len(body.content) > _TEXT_LIMIT:
+        return {"ok": False, "error": "content too large"}
+    rec = wa.get_pending(body.subsystem, body.id)
+    if rec is None:
+        return {"ok": False, "error": "not_found"}
+    payload = rec.get("payload") or {}
+    ops = payload.get("operations") if payload.get("action") == "batch" else [payload]
+    ops = ops or []
+    if not (0 <= body.index < len(ops)) or not isinstance(ops[body.index], dict):
+        return {"ok": False, "error": "invalid op index"}
+    op = ops[body.index]
+    field = _editable_field(body.subsystem, op)
+    if not field:
+        return {"ok": False, "error": "op not editable"}
+    if body.subsystem == "skills":
+        label = op.get("file_path") or ("SKILL.md" if op.get("action") in ("create", "edit") else "")
+        if label == "SKILL.md":
+            err = _frontmatter_error(body.content)
+            if err:
+                return {"ok": False, "error": err}
+    op[field] = body.content
+    rec["edited_at"] = datetime.now(timezone.utc).timestamp()
+    rec["edit_count"] = int(rec.get("edit_count", 0)) + 1
+    path = wa._pending_path(body.subsystem, body.id)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+    _journal_append({
+        "actor": "user-gui", "subsystem": body.subsystem, "action": "edit-pending",
+        "subject": rec.get("summary", "")[:80], "summary": rec.get("summary", ""),
+        "pending_id": body.id, "op_index": body.index,
+        "origin": rec.get("origin", "foreground"),
+    })
+    return {"ok": True, "id": body.id, "index": body.index}
 
 
 @router.get("/memory")
