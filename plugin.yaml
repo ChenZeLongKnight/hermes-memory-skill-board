@@ -1,6 +1,6 @@
 name: memory-skill-board
 label: Memory & Skill Board
-version: 0.2.0
+version: 0.3.0
 description: >
   Unified board for Hermes memory and skills. Review staged writes with
   git-style diffs, approve or reject per record and per operation, edit memory

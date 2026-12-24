@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 PLUGIN_ID = "memory-skill-board"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 _JOURNAL_LOCK = threading.Lock()
 _MAX_JOURNAL_BYTES = 2 * 1024 * 1024
@@ -432,10 +432,76 @@ def _skill_ops(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _memory_drift(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Preflight a staged memory write against the live store: per-op drift
+    (pinned entry changed / target gone) plus a character-budget projection.
+    Hints for display and rebase only; the core still validates on apply."""
+    store = _store()
+    raw = payload.get("operations") if payload.get("action") == "batch" else [payload]
+    raw = raw or []
+    default_target = payload.get("target")
+    entries = {t: list(store._entries_for(t)) for t in ("memory", "user")}
+    info: list[dict[str, Any]] = []
+    delta = {"memory": 0, "user": 0}
+    for op in raw:
+        if not isinstance(op, dict):
+            info.append({})
+            continue
+        a = op.get("action", "")
+        target = op.get("target") or default_target or "memory"
+        cur = entries.get(target, [])
+        d: dict[str, Any] = {}
+        matched = op.get("matched_entry") or ""
+        old_text = op.get("old_text") or ""
+        content = op.get("content") or op.get("new_text") or ""
+        if a in ("patch", "replace", "remove") and matched and matched not in cur:
+            suggest = None
+            if a == "remove":
+                if old_text and old_text in cur:
+                    suggest = old_text
+            elif old_text:
+                suggest = next((c for c in cur if old_text in c), None)
+            if suggest is not None:
+                d["drift"] = "changed"
+                d["suggest"] = suggest
+            else:
+                d["drift"] = "gone"
+        if a == "add":
+            delta[target] = delta.get(target, 0) + len(content) + 1
+        elif a == "remove":
+            base = matched if matched in cur else (d.get("suggest") or "")
+            if base:
+                delta[target] = delta.get(target, 0) - len(base) - 1
+        elif a == "replace":
+            base = matched if matched in cur else (d.get("suggest") or "")
+            delta[target] = delta.get(target, 0) + len(content) - (len(base) + 1 if base else 0)
+        elif a == "patch":
+            delta[target] = delta.get(target, 0) + len(content) - len(old_text)
+        info.append(d)
+    budget: dict[str, Any] = {}
+    for t in ("memory", "user"):
+        chars = store._char_count(t)
+        limit = store._char_limit(t)
+        projected = chars + delta.get(t, 0)
+        budget[t] = {"chars": chars, "limit": limit, "headroom": limit - chars,
+                     "projected": projected, "over": projected > limit}
+    return info, budget
+
+
 def _pending_record(rec: dict[str, Any]) -> dict[str, Any]:
     subsystem = rec.get("subsystem", "")
     payload = rec.get("payload") or {}
     ops = _memory_ops(payload) if subsystem == "memory" else _skill_ops(payload)
+    extra: dict[str, Any] = {}
+    if subsystem == "memory":
+        info, budget = _memory_drift(payload)
+        for o, d in zip(ops, info):
+            o.update(d)
+        extra = {
+            "drifted": any(o.get("drift") for o in ops),
+            "over_budget": any(b["over"] for b in budget.values()),
+            "budget": budget,
+        }
     return {
         "id": rec.get("id"), "subsystem": subsystem,
         "action": payload.get("action", rec.get("action", "")),
@@ -446,6 +512,7 @@ def _pending_record(rec: dict[str, Any]) -> dict[str, Any]:
         "unpinned": any(o.get("unpinned") for o in ops),
         "edited_at": rec.get("edited_at", 0),
         "edit_count": rec.get("edit_count", 0),
+        **extra,
     }
 
 
@@ -690,6 +757,73 @@ def pending_edit(body: PendingEdit):
         "origin": rec.get("origin", "foreground"),
     })
     return {"ok": True, "id": body.id, "index": body.index}
+
+
+class RebaseBody(BaseModel):
+    id: str
+    subsystem: str = "memory"
+    drop_gone_removes: bool = True
+
+
+@router.post("/pending/rebase")
+@_endpoint
+def pending_rebase(body: RebaseBody):
+    """Re-pin drifted memory ops onto the live entries (git-style rebase of the
+    staging area). A changed pin moves to the current entry that still contains
+    the patched span; a remove whose target already vanished is dropped only
+    with explicit consent. Ops that cannot be re-pinned are left for edit or
+    reject, and the record keeps its id."""
+    if body.subsystem != "memory":
+        return {"ok": False, "error": "rebase supports memory only"}
+    wa = _wa()
+    rec = wa.get_pending("memory", body.id)
+    if rec is None:
+        return {"ok": False, "error": "not_found"}
+    payload = rec.get("payload") or {}
+    info, _ = _memory_drift(payload)
+    raw = payload.get("operations") if payload.get("action") == "batch" else [payload]
+    raw = raw or []
+    rebased: list[int] = []
+    dropped: list[int] = []
+    unfixable: list[int] = []
+    keep: list[Any] = []
+    for i, op in enumerate(raw):
+        d = info[i] if i < len(info) else {}
+        if not isinstance(op, dict):
+            keep.append(op)
+            continue
+        if d.get("drift") == "changed":
+            sug = d["suggest"]
+            op["matched_entry"] = sug
+            if op.get("action") == "replace":
+                op["old_text"] = sug
+            rebased.append(i)
+            keep.append(op)
+        elif d.get("drift") == "gone" and op.get("action") == "remove" and body.drop_gone_removes:
+            dropped.append(i)
+        else:
+            if d.get("drift") == "gone":
+                unfixable.append(i)
+            keep.append(op)
+    if not rebased and not dropped:
+        return {"ok": False, "error": "nothing to rebase", "unfixable": unfixable}
+    if payload.get("action") == "batch":
+        payload["operations"] = keep
+    elif keep:
+        rec["payload"] = keep[0]
+    rec["edited_at"] = datetime.now(timezone.utc).timestamp()
+    rec["edit_count"] = int(rec.get("edit_count", 0)) + 1
+    path = wa._pending_path("memory", body.id)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(path)
+    _journal_append({
+        "actor": "user-gui", "subsystem": "memory", "action": "rebase-pending",
+        "subject": rec.get("summary", "")[:80], "summary": rec.get("summary", ""),
+        "pending_id": body.id, "rebased": rebased, "dropped": dropped,
+        "unfixable": unfixable, "origin": rec.get("origin", "foreground"),
+    })
+    return {"ok": True, "id": body.id, "rebased": rebased, "dropped": dropped, "unfixable": unfixable}
 
 
 @router.get("/memory")

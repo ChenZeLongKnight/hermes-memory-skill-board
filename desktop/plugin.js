@@ -103,7 +103,6 @@ function summarizeResults(res, t) {
   const rejected = ok.filter(r => r.decision === 'reject').length
   if (approved) notifyOk(t('approvedToast', approved))
   if (rejected) notifyOk(t('rejectedToast', rejected))
-  if (failed.length) notifyErr(t('failedToast', failed.length, errText(failed[0].error)))
   const overwrites = []
   for (const r of ok) {
     for (const text of r.replaced || []) overwrites.push(text)
@@ -253,6 +252,8 @@ function OpView({ op, total, subsystem, recId, checked, onToggle, t }) {
         ? jsx(Badge, { variant: 'warn', size: 'xs', children: t('dependsOn', op.depends_on + 1) })
         : null,
       op.unpinned ? jsx(Badge, { variant: 'destructive', size: 'xs', children: t('unpinnedBadge') }) : null,
+      op.drift === 'changed' ? jsx(Badge, { variant: 'warn', size: 'xs', children: t('driftChanged') }) : null,
+      op.drift === 'gone' ? jsx(Badge, { variant: 'destructive', size: 'xs', children: t('driftGone') }) : null,
       op.editable && !editing
         ? jsx(Tip, {
             label: t('editOp'),
@@ -306,13 +307,16 @@ function OpView({ op, total, subsystem, recId, checked, onToggle, t }) {
       ],
     })
   }
+  const driftBlock = subsystem === 'memory' && op.drift === 'changed'
+    ? jsx(TintBlock, { kind: 'add', label: t('currentEntry'), text: op.suggest || '' })
+    : null
   return jsxs('div', {
     className: cn('flex flex-col gap-1.5 rounded-[4px] p-2', !checked && 'opacity-45'),
-    children: [head, body],
+    children: [head, driftBlock, body],
   })
 }
 
-function RecordRow({ rec, onApprove, onReject, busy, t }) {
+function RecordRow({ rec, onApprove, onReject, onRebase, busy, t }) {
   const [open, setOpen] = useState(false)
   const [selected, setSelected] = useState(null) // null = all ops
   const allIdx = useMemo(() => rec.ops.map(o => o.index), [rec])
@@ -349,6 +353,8 @@ function RecordRow({ rec, onApprove, onReject, busy, t }) {
                   rec.destructive ? jsx(Badge, { variant: 'destructive', size: 'xs', children: t('destructiveBadge') }) : null,
                   rec.unpinned ? jsx(Badge, { variant: 'destructive', size: 'xs', children: t('unpinnedBadge') }) : null,
                   rec.edited_at ? jsx(Badge, { variant: 'outline', size: 'xs', children: t('editedBadge') }) : null,
+                  rec.drifted ? jsx(Badge, { variant: 'warn', size: 'xs', children: t('driftBadge') }) : null,
+                  rec.over_budget ? jsx(Badge, { variant: 'warn', size: 'xs', children: t('budgetBadge') }) : null,
                   jsx('span', { className: 'font-mono text-[0.65rem] text-(--ui-text-quaternary)', children: rec.id }),
                   jsx('span', { className: 'text-[0.65rem] text-(--ui-text-quaternary)', children: relativeTime(rec.created_at * 1000) }),
                 ],
@@ -359,6 +365,17 @@ function RecordRow({ rec, onApprove, onReject, busy, t }) {
           jsxs('div', {
             className: 'flex shrink-0 items-center gap-1',
             children: [
+              rec.drifted
+                ? jsx(Tip, {
+                    label: t('rebase'),
+                    children: jsx(Button, {
+                      variant: 'ghost', size: 'icon-xs', disabled: busy,
+                      onClick: () => onRebase(rec),
+                      'aria-label': t('rebase'),
+                      children: jsx(icons.RefreshCw, { className: 'size-3.5' }),
+                    }),
+                  })
+                : null,
               jsx(Tip, {
                 label: t('approve'),
                 children: jsx(Button, {
@@ -403,6 +420,7 @@ function PendingTab({ profile, t }) {
   const [filter, setFilter] = useState('all')
   const [busy, setBusy] = useState(false)
   const [ask, confirmNode] = useConfirm()
+  const [results, setResults] = useState(null)
   const query = useBoardQuery(profile, ['pending', filter], '/pending?subsystem=' + filter, { refetchInterval: 10000 })
   const records = (query.data && query.data.records) || []
 
@@ -411,12 +429,38 @@ function PendingTab({ profile, t }) {
     try {
       const res = await decide(decisions)
       summarizeResults(res, t)
+      const failed = ((res && res.results) || []).filter(r => !r.ok)
+      if (failed.length) setResults(res.results)
     } catch (e) {
       notifyErr(errText(e))
     } finally {
       setBusy(false)
     }
   }, [t])
+
+  const onRebase = useCallback(rec => {
+    ask({
+      title: t('rebaseTitle'),
+      confirmLabel: t('rebaseConfirm'),
+      description: jsxs('div', {
+        className: 'flex flex-col gap-1.5',
+        children: [
+          jsx('div', { children: rec.summary }),
+          jsx('div', { className: 'text-(--ui-text-tertiary)', children: t('rebaseBody') }),
+        ],
+      }),
+      onConfirm: async () => {
+        try {
+          const res = await rest('/pending/rebase', { method: 'POST', body: { id: rec.id, subsystem: rec.subsystem } })
+          invalidateAll()
+          if (res && res.ok) notifyOk(t('rebaseOk', (res.rebased || []).length, (res.dropped || []).length))
+          else notifyErr(errText(res && res.error))
+        } catch (e) {
+          notifyErr(errText(e))
+        }
+      },
+    })
+  }, [ask, t])
 
   const onApprove = useCallback((rec, selected) => {
     const ops = selected === null ? null : selected
@@ -500,8 +544,55 @@ function PendingTab({ profile, t }) {
         ? jsx('div', { className: 'flex flex-1 items-center justify-center p-6', children: jsx(EmptyState, { title: t('pendingEmpty'), description: t('pendingEmptyHint') }) })
         : jsx('div', {
             className: 'min-h-0 flex-1 divide-y divide-(--ui-stroke-secondary)/40 overflow-auto',
-            children: records.map(rec => jsx(RecordRow, { rec, onApprove, onReject, busy, t }, rec.id)),
+            children: records.map(rec => jsx(RecordRow, { rec, onApprove, onReject, onRebase, busy, t }, rec.id)),
           }),
+      results
+        ? jsx(Dialog, {
+            open: true,
+            onOpenChange: o => { if (!o) setResults(null) },
+            children: jsxs(DialogContent, {
+              className: 'max-w-lg',
+              children: [
+                jsxs(DialogHeader, {
+                  children: [
+                    jsx(DialogTitle, { children: t('resultsTitle') }),
+                    jsx(DialogDescription, { children: t('resultsHint') }),
+                  ],
+                }),
+                jsx('div', {
+                  className: 'flex max-h-80 flex-col gap-1.5 overflow-auto',
+                  children: results.map(r => jsxs('div', {
+                    className: 'flex items-start gap-2 rounded-[4px] bg-(--ui-bg-quaternary)/40 p-2',
+                    children: [
+                      jsx(r.ok ? icons.Check : icons.X, {
+                        className: cn('mt-0.5 size-3.5 shrink-0', r.ok ? 'text-(--ui-diff-add-foreground)' : 'text-(--ui-diff-remove-foreground)'),
+                      }),
+                      jsxs('div', {
+                        className: 'flex min-w-0 flex-1 flex-col gap-0.5',
+                        children: [
+                          jsxs('div', {
+                            className: 'flex items-center gap-1.5',
+                            children: [
+                              jsx('span', { className: 'font-mono text-[0.65rem] text-(--ui-text-tertiary)', children: r.id }),
+                              jsx(Badge, { variant: r.ok ? 'default' : 'destructive', size: 'xs', children: r.decision === 'reject' ? t('reject') : t('approve') }),
+                            ],
+                          }),
+                          r.ok ? null : jsx('div', {
+                            className: 'whitespace-pre-wrap break-words text-[0.68rem] leading-4 text-(--ui-diff-remove-foreground)',
+                            children: errText(r.error),
+                          }),
+                        ],
+                      }),
+                    ],
+                  }, r.id)),
+                }),
+                jsx(DialogFooter, {
+                  children: jsx(Button, { variant: 'secondary', onClick: () => setResults(null), children: t('close') }),
+                }),
+              ],
+            }),
+          })
+        : null,
       confirmNode,
     ],
   })
@@ -1310,6 +1401,19 @@ const ZH = {
   filterAll: '全部',
   filterMemory: '记忆',
   filterSkills: '技能',
+  driftChanged: '条目已变化',
+  driftGone: '目标已不存在',
+  driftBadge: '需重对齐',
+  budgetBadge: '超字符预算',
+  currentEntry: '当前实际条目',
+  rebase: '重对齐到当前记忆',
+  rebaseTitle: '重对齐这条待批',
+  rebaseBody: '把已变化条目的定位更新为当前记忆原文，目标已被删除的 remove 操作会被丢弃。无法重对齐的操作保留，可编辑或拒绝。记录 ID 不变。',
+  rebaseConfirm: '重对齐',
+  rebaseOk: '重对齐完成：更新 {0} 项，丢弃 {1} 项',
+  resultsTitle: '逐条结果',
+  resultsHint: '失败的记录保留在队列。按提示重对齐、编辑或拒绝后，再批准其余记录。',
+  close: '关闭',
   approveAll: '全部批准',
   rejectAll: '全部拒绝',
   approve: '批准',
@@ -1451,6 +1555,19 @@ const EN = {
   filterAll: 'All',
   filterMemory: 'Memory',
   filterSkills: 'Skills',
+  driftChanged: 'entry changed',
+  driftGone: 'target gone',
+  driftBadge: 'needs rebase',
+  budgetBadge: 'over char budget',
+  currentEntry: 'current live entry',
+  rebase: 'Rebase onto current memory',
+  rebaseTitle: 'Rebase this pending record',
+  rebaseBody: 'Re-pin changed entries to the current memory text. Removes whose target already vanished are dropped. Ops that cannot be re-pinned stay for edit or reject. The record id is kept.',
+  rebaseConfirm: 'Rebase',
+  rebaseOk: 'Rebased: {0} re-pinned, {1} dropped',
+  resultsTitle: 'Per record results',
+  resultsHint: 'Failed records stay in the queue. Rebase, edit, or reject them as hinted, then approve the rest.',
+  close: 'Close',
   approveAll: 'Approve all',
   rejectAll: 'Reject all',
   approve: 'Approve',
