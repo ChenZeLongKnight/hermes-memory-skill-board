@@ -1,0 +1,7 @@
+{
+  "name": "memory-skill-board",
+  "label": "Memory & Skill Board",
+  "description": "Review, approve, edit and restore memory and skill changes",
+  "version": "0.1.0",
+  "api": "plugin_api.py"
+}

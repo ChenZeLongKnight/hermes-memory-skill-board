@@ -1,0 +1,11 @@
+name: memory-skill-board
+label: Memory & Skill Board
+version: 0.1.0
+description: >
+  Unified board for Hermes memory and skills. Review staged writes with
+  git-style diffs, approve or reject per record and per operation, edit memory
+  entries and skill files directly, and browse or restore change history.
+  Desktop page plus a profile-scoped backend; registers no tools or hooks.
+author: local
+provides_tools: []
+provides_hooks: []
