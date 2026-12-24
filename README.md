@@ -1,5 +1,7 @@
 # Hermes Memory & Skill Board
 
+![Memory & Skill Board cover](assets/cover.png)
+
 A review board plugin for Hermes Desktop. Inspect, edit, approve, and restore the agent's memory and skills from one sidebar page, with git style diffs for every pending write.
 
 English | [中文说明](#中文说明)
