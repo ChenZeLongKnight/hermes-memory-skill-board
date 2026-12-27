@@ -67,11 +67,13 @@ function useBoardQuery(profile, key, path, opts) {
 function useConfirm() {
   const [state, setState] = useState(null)
   const ask = useCallback(opts => setState(opts), [])
-  const close = useCallback(() => setState(null), [])
   const node = state
     ? jsx(ConfirmDialog, {
         open: true,
-        onOpenChange: o => { if (!o) close() },
+        // SDK ConfirmDialog dismisses via onClose (cancel button, Esc, backdrop);
+        // it has no onOpenChange prop. Guard on identity so a stale done-timer
+        // from a replaced ask (chained force-restore) cannot close the new one.
+        onClose: () => setState(cur => (cur === state ? null : cur)),
         title: state.title,
         description: state.description,
         confirmLabel: state.confirmLabel,
