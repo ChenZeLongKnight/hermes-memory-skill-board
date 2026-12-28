@@ -8,7 +8,7 @@ English | [中文说明](#中文说明)
 
 ## What it does
 
-1. Pending review. Every staged memory or skill write appears as a read only record with a per operation diff. Each record carries copy ready commands such as `/memory approve <id>`, `/skills reject <id>`, and `/skills diff <id>`. You make the decision in Hermes chat or the CLI, exactly like the official flow; the board never decides for you.
+1. Pending review. Every staged memory or skill write appears as a read only record with a per operation diff. Each record carries copy ready commands such as `/memory approve <id>`, `/skills reject <id>`, and `/skills diff <id>`. Records can also be ticked into an approve basket and a reject basket on the right; one click copies the whole command pack (a single `approve all` or `reject all` command when a basket covers every pending write of that subsystem). You make the decision in Hermes chat or the CLI, exactly like the official flow; the board never decides for you, and a copied pack is still sent by you one command per message.
 2. Memory editor. View both builtin memory targets with character budget gauges. Add, replace, or remove entries through the public tool registry. Every edit freezes a hash of the on disk base it was reviewed against; if the file changed since, the save is refused as a conflict instead of overwriting. With the write gate on, edits are staged by the core and the board shows the new pending id plus its approve command.
 3. Skill manager. Browse skill packages and their sub files. Read source or rendered preview, edit files, create new skills, or delete, all through published APIs. Supporting file writes follow the core contract and are limited to `assets/`, `references/`, `scripts/`, and `templates/`. Skill frontmatter is YAML checked on save. Gate on writes are staged with an approve command, same as memory.
 4. History. A unified timeline built from the skill curator ledger and the plugin's own memory journal. Open any change as a diff and restore typed per target snapshots. Restores run conflict checks per target and refuse incompatible records when the target changed after the snapshot; there is no force option.
@@ -54,7 +54,7 @@ English | [中文说明](#中文说明)
 
 Hermes 桌面端的记忆与技能审查看板插件。左侧功能栏直接进入，四个页签覆盖审查、编辑与恢复。审批决定留在 Hermes 表面：看板提供可复制的斜杠命令，由你在聊天或命令行发送。
 
-1. 待批准。后台模型暂存的每一条记忆或技能写入都以只读记录列出，逐操作展示 diff。每条记录带可复制命令，如 `/memory approve <id>`、`/skills reject <id>`、`/skills diff <id>`。决定在 Hermes 聊天或命令行做出，与官方流程完全一致；看板不代为批准。
+1. 待批准。后台模型暂存的每一条记忆或技能写入都以只读记录列出，逐操作展示 diff。每条记录带可复制命令，如 `/memory approve <id>`、`/skills reject <id>`、`/skills diff <id>`。记录还可勾选入右侧批准篮与拒绝篮，一键复制整组命令包（篮子覆盖某子系统全部待批时为单条 all 命令）。决定在 Hermes 聊天或命令行做出，与官方流程完全一致；看板不代为批准，命令包仍由你逐条发送。
 2. 记忆。查看两类内置记忆的字符预算占用，经公共工具注册表新增、替换、删除条目。每次编辑冻结所审查磁盘基线的哈希；基线此后被改动则拒绝保存并提示冲突，不会静默覆盖。门禁开启时编辑由核心暂存，看板给出新待批 ID 与批准命令。
 3. 技能。浏览技能包与子文件，源码与渲染预览切换，经公共 API 编辑、新建、删除。支撑文件写入遵循核心契约，仅限 `assets/`、`references/`、`scripts/`、`templates/` 四目录。frontmatter 保存时做 YAML 校验。门禁开启时同样暂存并给出批准命令。
 4. 历史。合并技能审计账本与插件记忆日志的时间线，任意变更可看 diff，恢复按目标类型化快照逐目标执行并做冲突检查；目标在快照之后被改动时拒绝不兼容记录，无强制选项。

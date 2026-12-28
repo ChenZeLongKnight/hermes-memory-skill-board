@@ -21,7 +21,7 @@ import {
   ROUTES_AREA, SIDEBAR_NAV_AREA, PALETTE_AREA,
 } from '@hermes/plugin-sdk'
 import { jsx, jsxs } from 'react/jsx-runtime'
-import { useState, useMemo, useCallback, Fragment } from 'react'
+import { useState, useMemo, useCallback, useEffect, Fragment } from 'react'
 
 const ID = 'memory-skill-board'
 const ROUTE = '/memory-skill-board'
@@ -237,7 +237,7 @@ function OpView({ op, total, subsystem, t }) {
   })
 }
 
-function RecordRow({ rec, t }) {
+function RecordRow({ rec, t, sel, onToggle }) {
   const [open, setOpen] = useState(false)
   const originAuto = rec.origin === 'background_review'
   const cmds = rec.commands || {}
@@ -278,25 +278,39 @@ function RecordRow({ rec, t }) {
           jsxs('div', {
             className: 'flex shrink-0 items-center gap-1',
             children: [
-              jsx(Tip, {
-                label: t('copyApprove'),
-                children: jsx(Button, {
-                  variant: 'ghost', size: 'icon-xs',
-                  className: 'text-(--ui-diff-add-foreground) hover:bg-(--ui-diff-add-background)',
-                  onClick: () => copyCommand(cmds.approve, t),
-                  'aria-label': t('copyApprove'),
-                  children: jsx(icons.Check, { className: 'size-4' }),
-                }),
+              jsx(Button, {
+                variant: sel === 'approve' ? 'secondary' : 'ghost', size: 'icon-xs',
+                className: 'text-(--ui-diff-add-foreground) hover:bg-(--ui-diff-add-background)',
+                'aria-pressed': sel === 'approve',
+                onClick: () => onToggle(rec.id, 'approve'),
+                'aria-label': t('addApprove'),
+                title: t('addApprove'),
+                children: jsx(icons.Check, { className: 'size-4' }),
               }),
-              jsx(Tip, {
-                label: t('copyReject'),
-                children: jsx(Button, {
-                  variant: 'ghost', size: 'icon-xs',
-                  className: 'text-(--ui-diff-remove-foreground) hover:bg-(--ui-diff-remove-background)',
-                  onClick: () => copyCommand(cmds.reject, t),
-                  'aria-label': t('copyReject'),
-                  children: jsx(icons.X, { className: 'size-4' }),
-                }),
+              jsx(Button, {
+                variant: sel === 'reject' ? 'secondary' : 'ghost', size: 'icon-xs',
+                className: 'text-(--ui-diff-remove-foreground) hover:bg-(--ui-diff-remove-background)',
+                'aria-pressed': sel === 'reject',
+                onClick: () => onToggle(rec.id, 'reject'),
+                'aria-label': t('addReject'),
+                title: t('addReject'),
+                children: jsx(icons.X, { className: 'size-4' }),
+              }),
+              jsx(Button, {
+                variant: 'ghost', size: 'icon-xs',
+                className: 'text-(--ui-diff-add-foreground) hover:bg-(--ui-diff-add-background)',
+                onClick: () => copyCommand(cmds.approve, t),
+                'aria-label': t('copyApprove'),
+                title: t('copyApprove'),
+                children: jsx(icons.Check, { className: 'size-4' }),
+              }),
+              jsx(Button, {
+                variant: 'ghost', size: 'icon-xs',
+                className: 'text-(--ui-diff-remove-foreground) hover:bg-(--ui-diff-remove-background)',
+                onClick: () => copyCommand(cmds.reject, t),
+                'aria-label': t('copyReject'),
+                title: t('copyReject'),
+                children: jsx(icons.X, { className: 'size-4' }),
               }),
             ],
           }),
@@ -315,10 +329,107 @@ function RecordRow({ rec, t }) {
   })
 }
 
+function BasketPanel({ kind, members, totals, t, onCopy, onClear, onRemove }) {
+  const approve = kind === 'approve'
+  const allHint = ['memory', 'skills'].some(sub => {
+    const n = members.filter(r => r.subsystem === sub).length
+    return n > 0 && n === totals[sub]
+  })
+  return jsxs('div', {
+    className: 'flex flex-col gap-2 rounded-[6px] border border-(--ui-stroke-secondary)/50 bg-(--ui-bg-quaternary)/30 p-2.5',
+    children: [
+      jsxs('div', {
+        className: 'flex items-center gap-1.5',
+        children: [
+          jsx(approve ? icons.Check : icons.X, { className: cn('size-3.5', approve ? 'text-(--ui-diff-add-foreground)' : 'text-(--ui-diff-remove-foreground)') }),
+          jsx('span', { className: 'text-xs font-medium text-(--ui-text-primary)', children: approve ? t('basketApprove') : t('basketReject') }),
+          jsx(Badge, { variant: 'muted', size: 'xs', children: String(members.length) }),
+        ],
+      }),
+      members.length === 0
+        ? jsx('div', { className: 'text-[0.65rem] leading-4 text-(--ui-text-tertiary)', children: t('basketEmpty') })
+        : jsxs('div', {
+            className: 'flex flex-col gap-1',
+            children: [
+              ...members.map(r => jsxs('div', {
+                className: 'flex items-center gap-1',
+                children: [
+                  jsx(Badge, { variant: r.subsystem === 'memory' ? 'default' : 'muted', size: 'xs', children: r.subsystem === 'memory' ? t('filterMemory') : t('filterSkills') }),
+                  jsx('span', { className: 'min-w-0 flex-1 truncate font-mono text-[0.65rem] text-(--ui-text-secondary)', children: r.id }),
+                  jsx(Button, { variant: 'ghost', size: 'icon-xs', 'aria-label': t('removeMember'), onClick: () => onRemove(r.id), children: jsx(icons.X, { className: 'size-3' }) }),
+                ],
+              }, r.id)),
+              allHint ? jsx('div', { className: 'text-[0.65rem] leading-4 text-(--ui-text-tertiary)', children: t('packAllHint') }) : null,
+            ],
+          }),
+      jsxs('div', {
+        className: 'flex items-center gap-1',
+        children: [
+          jsx(Button, { variant: 'secondary', size: 'xs', disabled: members.length === 0, onClick: onCopy, children: t('copyPack') }),
+          jsx(Button, { variant: 'ghost', size: 'xs', disabled: members.length === 0, onClick: onClear, children: t('clearBasket') }),
+        ],
+      }),
+    ],
+  })
+}
+
 function PendingTab({ profile, t }) {
   const [filter, setFilter] = useState('all')
-  const query = useBoardQuery(profile, ['pending', filter], '/pending?subsystem=' + filter, { refetchInterval: 10000 })
-  const records = (query.data && query.data.records) || []
+  const [sel, setSel] = useState({})
+  const query = useBoardQuery(profile, ['pending', 'all'], '/pending?subsystem=all', { refetchInterval: 10000 })
+  const allRecords = (query.data && query.data.records) || []
+  const records = useMemo(
+    () => (filter === 'all' ? allRecords : allRecords.filter(r => r.subsystem === filter)),
+    [allRecords, filter],
+  )
+  useEffect(() => {
+    setSel(prev => {
+      const ids = new Set(allRecords.map(r => r.id))
+      const next = {}
+      let changed = false
+      for (const k of Object.keys(prev)) {
+        if (ids.has(k)) next[k] = prev[k]
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [allRecords])
+  const toggle = useCallback((id, kind) => {
+    setSel(prev => {
+      const next = { ...prev }
+      if (next[id] === kind) delete next[id]
+      else next[id] = kind
+      return next
+    })
+  }, [])
+  const clearKind = useCallback(kind => {
+    setSel(prev => {
+      const next = { ...prev }
+      for (const k of Object.keys(next)) if (next[k] === kind) delete next[k]
+      return next
+    })
+  }, [])
+  const totals = useMemo(() => ({
+    memory: allRecords.filter(r => r.subsystem === 'memory').length,
+    skills: allRecords.filter(r => r.subsystem === 'skills').length,
+  }), [allRecords])
+  const basket = useCallback(kind => allRecords.filter(r => sel[r.id] === kind), [allRecords, sel])
+  const copyPack = useCallback(kind => {
+    const members = basket(kind)
+    if (!members.length) return
+    const verb = kind === 'approve' ? 'approve' : 'reject'
+    const cmds = []
+    for (const sub of ['memory', 'skills']) {
+      const ids = members.filter(r => r.subsystem === sub).map(r => r.id)
+      if (!ids.length) continue
+      if (ids.length === totals[sub]) cmds.push(`/${sub} ${verb} all`)
+      else cmds.push(...ids.map(id => `/${sub} ${verb} ${id}`))
+    }
+    navigator.clipboard.writeText(cmds.join('\n')).then(() => {
+      if (cmds.length === 1) notifyOk(t('copiedToast', cmds[0]))
+      else notifyOk(t('packToast', cmds.length))
+    }).catch(e => notifyErr(errText(e)))
+  }, [basket, totals, t])
 
   if (query.isLoading) return jsx('div', { className: 'flex justify-center p-8', children: jsx(Loader, {}) })
   if (query.isError) {
@@ -353,12 +464,30 @@ function PendingTab({ profile, t }) {
         children: t('decideHint'),
       }),
       jsx(Separator, {}),
-      records.length === 0
-        ? jsx('div', { className: 'flex flex-1 items-center justify-center p-6', children: jsx(EmptyState, { title: t('pendingEmpty'), description: t('pendingEmptyHint') }) })
-        : jsx('div', {
-            className: 'min-h-0 flex-1 divide-y divide-(--ui-stroke-secondary)/40 overflow-auto',
-            children: records.map(rec => jsx(RecordRow, { rec, t }, rec.id)),
+      jsxs('div', {
+        className: 'flex min-h-0 flex-1',
+        children: [
+          records.length === 0
+            ? jsx('div', { className: 'flex flex-1 items-center justify-center p-6', children: jsx(EmptyState, { title: t('pendingEmpty'), description: t('pendingEmptyHint') }) })
+            : jsx('div', {
+                className: 'min-h-0 flex-1 divide-y divide-(--ui-stroke-secondary)/40 overflow-auto',
+                children: records.map(rec => jsx(RecordRow, { rec, t, sel: sel[rec.id] || null, onToggle: toggle }, rec.id)),
+              }),
+          jsxs('div', {
+            className: 'flex w-[248px] shrink-0 flex-col gap-3 overflow-auto border-l border-(--ui-stroke-secondary)/40 p-3',
+            children: [
+              jsx(BasketPanel, {
+                kind: 'approve', members: basket('approve'), totals, t,
+                onCopy: () => copyPack('approve'), onClear: () => clearKind('approve'), onRemove: id => toggle(id, 'approve'),
+              }),
+              jsx(BasketPanel, {
+                kind: 'reject', members: basket('reject'), totals, t,
+                onCopy: () => copyPack('reject'), onClear: () => clearKind('reject'), onRemove: id => toggle(id, 'reject'),
+              }),
+            ],
           }),
+        ],
+      }),
     ],
   })
 }
@@ -1114,14 +1243,12 @@ function StatusChip() {
   const profile = useValue(host.state.profile)
   const overview = useBoardQuery(profile, ['overview'], '/overview', { refetchInterval: 15000 })
   const n = overview.data ? (overview.data.pending.memory + overview.data.pending.skills) : 0
-  return jsx(Tip, {
-    label: t('pendingTotal', n),
-    children: jsx('button', {
-      type: 'button',
-      className: cn('inline-flex h-full items-center gap-1 px-1.5 text-[0.6875rem] transition-colors', n > 0 ? 'text-(--ui-warm)' : 'text-(--ui-text-tertiary)'),
-      onClick: () => host.navigate(ROUTE),
-      children: jsxs(Fragment, { children: [jsx(icons.Brain, { className: 'size-3' }), String(n)] }),
-    }),
+  return jsx('button', {
+    type: 'button',
+    title: t('pendingTotal', n),
+    className: cn('inline-flex h-full items-center gap-1 px-1.5 text-[0.6875rem] transition-colors', n > 0 ? 'text-(--ui-warm)' : 'text-(--ui-text-tertiary)'),
+    onClick: () => host.navigate(ROUTE),
+    children: jsxs(Fragment, { children: [jsx(icons.Brain, { className: 'size-3' }), String(n)] }),
   })
 }
 
@@ -1157,9 +1284,19 @@ const ZH = {
   driftHint: '锚定原文与当前记忆不符：建议在聊天拒绝该记录，让代理重做',
   budgetBadge: '超字符预算',
   currentEntry: '当前实际条目',
-  decideHint: '审批决定在 Hermes 聊天或命令行完成：复制记录上的命令发送即可，如 /memory approve <id>、/skills reject <id>。看板只负责审查与编辑。',
+  decideHint: '审批决定在 Hermes 聊天或命令行完成：复制记录上的命令发送即可，如 /memory approve <id>、/skills reject <id>；也可勾选记录放入右侧双篮，一键复制整组命令。看板只负责审查与编辑。',
   copyApprove: '复制批准命令',
   copyReject: '复制拒绝命令',
+  addApprove: '放入批准篮',
+  addReject: '放入拒绝篮',
+  basketApprove: '批准篮',
+  basketReject: '拒绝篮',
+  basketEmpty: '在记录上勾选，放入此篮',
+  copyPack: '复制命令包',
+  clearBasket: '清空',
+  removeMember: '移出篮子',
+  packToast: n => `已复制 ${n} 条命令：粘贴到聊天后逐条发送`,
+  packAllHint: '已含该子系统全部待批：命令包为单条 all',
   copiedToast: cmd => `已复制：${cmd}`,
   stagedToast: id => `门禁开启：已暂存为待批 ${id}，请在聊天用对应 approve 命令批准`,
   opsReadHint: '只读审查：操作明细与 diff',
@@ -1285,9 +1422,19 @@ const EN = {
   driftHint: 'Pinned text no longer matches live memory: reject it in chat and let the agent redo.',
   budgetBadge: 'over char budget',
   currentEntry: 'current live entry',
-  decideHint: 'Decisions stay on Hermes surfaces: copy a command on a record and send it in chat or CLI, e.g. /memory approve <id> or /skills reject <id>. The board only reviews and edits.',
+  decideHint: 'Decisions stay on Hermes surfaces: copy a command on a record and send it in chat or CLI, e.g. /memory approve <id> or /skills reject <id>; or tick records into the two baskets on the right and copy a whole command pack at once. The board only reviews and edits.',
   copyApprove: 'Copy approve command',
   copyReject: 'Copy reject command',
+  addApprove: 'Add to approve basket',
+  addReject: 'Add to reject basket',
+  basketApprove: 'Approve basket',
+  basketReject: 'Reject basket',
+  basketEmpty: 'Tick records to add them here',
+  copyPack: 'Copy command pack',
+  clearBasket: 'Clear',
+  removeMember: 'Remove from basket',
+  packToast: n => `Copied ${n} commands: paste in chat and send one by one`,
+  packAllHint: 'Covers all pending of this subsystem: pack is a single all command',
   copiedToast: cmd => `Copied: ${cmd}`,
   stagedToast: id => `Gate on: staged as pending ${id}; approve it in chat with the matching approve command`,
   opsReadHint: 'Read-only review: operations and diffs',

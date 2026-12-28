@@ -1,6 +1,6 @@
 """Memory & Skill Board — backend API, mounted at /api/plugins/memory-skill-board/.
 
-Catalog-review compliant surface (v0.4.0):
+Catalog-review compliant surface (v0.5.0):
 
   * ZERO private Hermes imports except ONE disclosed store binding: the
     published memory dispatch contract requires the caller to inject a live
@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 PLUGIN_ID = "memory-skill-board"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 
 _JOURNAL_LOCK = threading.Lock()
 _MAX_JOURNAL_BYTES = 2 * 1024 * 1024
