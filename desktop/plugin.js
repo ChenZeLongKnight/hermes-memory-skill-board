@@ -1570,6 +1570,17 @@ export default {
         render: () => jsx(BoardPage, {}),
       },
       {
+        id: 'chip',
+        area: 'statusBar.right',
+        order: 125,
+        render: () => jsx(StatusChip, {}),
+      },
+    ])
+
+    // Nav and palette labels are read at registration time: re-register them
+    // whenever the app locale changes so they never strand in one language.
+    const registerLabels = () => ctx.registerMany([
+      {
         id: 'nav',
         area: SIDEBAR_NAV_AREA,
         data: { path: ROUTE, label: t('navLabel'), codicon: 'checklist' },
@@ -1585,13 +1596,12 @@ export default {
           run: () => host.navigate(ROUTE),
         },
       },
-      {
-        id: 'chip',
-        area: 'statusBar.right',
-        order: 125,
-        render: () => jsx(StatusChip, {}),
-      },
     ])
+    let disposeLabels = registerLabels()
+    ctx.i18n.onLocaleChange(() => {
+      disposeLabels()
+      disposeLabels = registerLabels()
+    })
 
     // End of a turn is when background review stages writes: refresh then.
     ctx.onEvent('message.complete', () => invalidateAll())
