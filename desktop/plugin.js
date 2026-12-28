@@ -285,7 +285,7 @@ function RecordRow({ rec, t, sel, onToggle }) {
                 onClick: () => onToggle(rec.id, 'approve'),
                 'aria-label': t('addApprove'),
                 title: t('addApprove'),
-                children: jsx(icons.Check, { className: 'size-4' }),
+                children: jsx('span', { className: 'text-base font-medium leading-none', children: '+' }),
               }),
               jsx(Button, {
                 variant: sel === 'reject' ? 'secondary' : 'ghost', size: 'icon-xs',
@@ -294,7 +294,7 @@ function RecordRow({ rec, t, sel, onToggle }) {
                 onClick: () => onToggle(rec.id, 'reject'),
                 'aria-label': t('addReject'),
                 title: t('addReject'),
-                children: jsx(icons.X, { className: 'size-4' }),
+                children: jsx('span', { className: 'text-base font-medium leading-none', children: '−' }),
               }),
               jsx(Button, {
                 variant: 'ghost', size: 'icon-xs',
@@ -329,7 +329,7 @@ function RecordRow({ rec, t, sel, onToggle }) {
   })
 }
 
-function BasketPanel({ kind, members, totals, t, onCopy, onClear, onRemove }) {
+function BasketPanel({ kind, members, totals, t, onCopy, onClear, onRemove, onAddAll, addAllEnabled }) {
   const approve = kind === 'approve'
   const allHint = ['memory', 'skills'].some(sub => {
     const n = members.filter(r => r.subsystem === sub).length
@@ -344,6 +344,12 @@ function BasketPanel({ kind, members, totals, t, onCopy, onClear, onRemove }) {
           jsx(approve ? icons.Check : icons.X, { className: cn('size-3.5', approve ? 'text-(--ui-diff-add-foreground)' : 'text-(--ui-diff-remove-foreground)') }),
           jsx('span', { className: 'text-xs font-medium text-(--ui-text-primary)', children: approve ? t('basketApprove') : t('basketReject') }),
           jsx(Badge, { variant: 'muted', size: 'xs', children: String(members.length) }),
+          jsx('div', { className: 'flex-1' }),
+          jsx(Button, {
+            variant: 'ghost', size: 'icon-xs', disabled: !addAllEnabled, onClick: onAddAll,
+            'aria-label': t('addAll'), title: t('addAllHint'),
+            children: jsx(icons.Plus, { className: 'size-3.5' }),
+          }),
         ],
       }),
       members.length === 0
@@ -409,6 +415,17 @@ function PendingTab({ profile, t }) {
       return next
     })
   }, [])
+  const addAll = useCallback(kind => {
+    setSel(prev => {
+      const next = { ...prev }
+      for (const r of records) next[r.id] = kind
+      return next
+    })
+  }, [records])
+  const canAddAll = useMemo(() => ({
+    approve: records.some(r => sel[r.id] !== 'approve'),
+    reject: records.some(r => sel[r.id] !== 'reject'),
+  }), [records, sel])
   const totals = useMemo(() => ({
     memory: allRecords.filter(r => r.subsystem === 'memory').length,
     skills: allRecords.filter(r => r.subsystem === 'skills').length,
@@ -460,7 +477,7 @@ function PendingTab({ profile, t }) {
         ],
       }),
       jsx('div', {
-        className: 'mx-4 mb-2 rounded-[4px] border-l-2 border-(--ui-accent) bg-(--ui-bg-quaternary)/40 px-2.5 py-1.5 text-[0.68rem] leading-4 text-(--ui-text-secondary)',
+        className: 'px-4 pb-2 text-[0.65rem] leading-4 text-(--ui-text-quaternary)',
         children: t('decideHint'),
       }),
       jsx(Separator, {}),
@@ -470,7 +487,7 @@ function PendingTab({ profile, t }) {
           records.length === 0
             ? jsx('div', { className: 'flex flex-1 items-center justify-center p-6', children: jsx(EmptyState, { title: t('pendingEmpty'), description: t('pendingEmptyHint') }) })
             : jsx('div', {
-                className: 'min-h-0 flex-1 divide-y divide-(--ui-stroke-secondary)/40 overflow-auto',
+                className: 'min-h-0 min-w-0 flex-1 divide-y divide-(--ui-stroke-secondary)/40 overflow-auto',
                 children: records.map(rec => jsx(RecordRow, { rec, t, sel: sel[rec.id] || null, onToggle: toggle }, rec.id)),
               }),
           jsxs('div', {
@@ -479,10 +496,12 @@ function PendingTab({ profile, t }) {
               jsx(BasketPanel, {
                 kind: 'approve', members: basket('approve'), totals, t,
                 onCopy: () => copyPack('approve'), onClear: () => clearKind('approve'), onRemove: id => toggle(id, 'approve'),
+                onAddAll: () => addAll('approve'), addAllEnabled: canAddAll.approve,
               }),
               jsx(BasketPanel, {
                 kind: 'reject', members: basket('reject'), totals, t,
                 onCopy: () => copyPack('reject'), onClear: () => clearKind('reject'), onRemove: id => toggle(id, 'reject'),
+                onAddAll: () => addAll('reject'), addAllEnabled: canAddAll.reject,
               }),
             ],
           }),
@@ -1187,7 +1206,6 @@ function BoardHeader({ profile, overview, t }) {
           jsx(GateRow, { label: t('gateMemory'), hint: t('gateHint'), on: !!gates.memory, command: gates.memory ? '/memory approval off' : '/memory approval on', t }),
           jsx(GateRow, { label: t('gateSkills'), hint: t('gateHint'), on: !!gates.skills, command: gates.skills ? '/skills approval off' : '/skills approval on', t }),
           jsx(GateRow, { label: t('gateReview'), hint: t('gateReviewHint'), on: reviewOn, command: 'hermes config set auxiliary.background_review.enabled ' + (reviewOn ? 'false' : 'true'), t }),
-          jsx('span', { className: 'text-[0.65rem] text-(--ui-text-quaternary)', children: t('pageSub') }),
         ],
       }),
     ],
@@ -1257,7 +1275,6 @@ function StatusChip() {
 const ZH = {
   navLabel: '记忆与技能',
   pageTitle: '记忆与技能看板',
-  pageSub: '审查 diff，公共路径编辑，冲突检查恢复',
   tabPending: '待批准',
   tabMemory: '记忆',
   tabSkills: '技能',
@@ -1284,11 +1301,13 @@ const ZH = {
   driftHint: '锚定原文与当前记忆不符：建议在聊天拒绝该记录，让代理重做',
   budgetBadge: '超字符预算',
   currentEntry: '当前实际条目',
-  decideHint: '审批决定在 Hermes 聊天或命令行完成：复制记录上的命令发送即可，如 /memory approve <id>、/skills reject <id>；也可勾选记录放入右侧双篮，一键复制整组命令。看板只负责审查与编辑。',
+  decideHint: '审批决定在 Hermes 聊天或命令行完成：勾选入篮、一键复制命令包后粘贴发送；看板只负责审查与编辑。',
   copyApprove: '复制批准命令',
   copyReject: '复制拒绝命令',
   addApprove: '放入批准篮',
   addReject: '放入拒绝篮',
+  addAll: '全部入篮',
+  addAllHint: '把当前列表的全部记录放入此篮；命令仍由你粘贴发送',
   basketApprove: '批准篮',
   basketReject: '拒绝篮',
   basketEmpty: '在记录上勾选，放入此篮',
@@ -1395,7 +1414,6 @@ const ZH = {
 const EN = {
   navLabel: 'Memory & Skills',
   pageTitle: 'Memory & Skill Board',
-  pageSub: 'Review diffs, edit via published paths, restore with conflict checks',
   tabPending: 'Pending',
   tabMemory: 'Memory',
   tabSkills: 'Skills',
@@ -1422,11 +1440,13 @@ const EN = {
   driftHint: 'Pinned text no longer matches live memory: reject it in chat and let the agent redo.',
   budgetBadge: 'over char budget',
   currentEntry: 'current live entry',
-  decideHint: 'Decisions stay on Hermes surfaces: copy a command on a record and send it in chat or CLI, e.g. /memory approve <id> or /skills reject <id>; or tick records into the two baskets on the right and copy a whole command pack at once. The board only reviews and edits.',
+  decideHint: 'Decisions stay on Hermes surfaces: tick records into a basket, copy the pack, paste and send in chat or CLI. The board only reviews and edits.',
   copyApprove: 'Copy approve command',
   copyReject: 'Copy reject command',
   addApprove: 'Add to approve basket',
   addReject: 'Add to reject basket',
+  addAll: 'Add all',
+  addAllHint: 'Put every record in the current list into this basket; you still paste and send the commands',
   basketApprove: 'Approve basket',
   basketReject: 'Reject basket',
   basketEmpty: 'Tick records to add them here',
