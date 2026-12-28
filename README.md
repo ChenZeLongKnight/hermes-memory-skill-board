@@ -2,24 +2,26 @@
 
 ![Memory & Skill Board cover](assets/cover.png)
 
-A review board plugin for Hermes Desktop. Inspect, edit, approve, and restore the agent's memory and skills from one sidebar page, with git style diffs for every pending write.
+A review board plugin for Hermes Desktop. Inspect, edit, and restore the agent's memory and skills from one sidebar page, with git style diffs for every pending write. Approval decisions stay on Hermes surfaces: the board shows copy ready slash commands, and you send them in chat or the CLI.
 
 English | [中文说明](#中文说明)
 
 ## What it does
 
-1. Pending review. Every staged memory or skill write appears as a record with a per operation diff. Approve or reject a whole record, or tick individual operations and approve only those. Approve all and reject all are one click away. Staged content can be amended in place: open an operation, edit its text, save to re-stage under the same record id, then approve. Skill frontmatter is YAML checked on save, so a broken staged write is fixable instead of reject only.
-2. Memory editor. View both builtin memory targets with character budget gauges. Add, replace, or remove entries directly. Edits are checked against the on disk state, so concurrent agent writes surface as conflicts instead of silent overwrites.
-3. Skill manager. Browse skill packages and their sub files. Read source or rendered preview, edit files, create new skills, archive, restore, or delete. Destructive actions ask for confirmation.
-4. History. A unified timeline built from the skill curator ledger and the plugin's own memory journal. Open any change as a diff and restore the prior state in one click. Restores are blocked when the target changed after the snapshot, with an explicit force option.
-5. Write gates. Toggle `memory.write_approval` and `skills.write_approval` per profile without touching config files by hand.
+1. Pending review. Every staged memory or skill write appears as a read only record with a per operation diff. Each record carries copy ready commands such as `/memory approve <id>`, `/skills reject <id>`, and `/skills diff <id>`. You make the decision in Hermes chat or the CLI, exactly like the official flow; the board never decides for you.
+2. Memory editor. View both builtin memory targets with character budget gauges. Add, replace, or remove entries through the public tool registry. Every edit freezes a hash of the on disk base it was reviewed against; if the file changed since, the save is refused as a conflict instead of overwriting. With the write gate on, edits are staged by the core and the board shows the new pending id plus its approve command.
+3. Skill manager. Browse skill packages and their sub files. Read source or rendered preview, edit files, create new skills, or delete, all through published APIs. Supporting file writes follow the core contract and are limited to `assets/`, `references/`, `scripts/`, and `templates/`. Skill frontmatter is YAML checked on save. Gate on writes are staged with an approve command, same as memory.
+4. History. A unified timeline built from the skill curator ledger and the plugin's own memory journal. Open any change as a diff and restore typed per target snapshots. Restores run conflict checks per target and refuse incompatible records when the target changed after the snapshot; there is no force option.
+5. Write gates. Read only badges show `memory.write_approval` and `skills.write_approval` per profile, with copy ready toggle commands (`/memory approval on|off`, `/skills approval on|off`). Toggling happens on Hermes surfaces, not in the plugin.
 
 ## Design guarantees
 
-1. Zero core modifications. The plugin only calls existing Hermes core APIs. Approvals replay through the same `apply_memory_pending` and `apply_skill_pending` paths used by the slash commands, so behavior never drifts from the official flow.
-2. Atomic skill batches. Skill operations run through the core batch executor with snapshot and rollback on failure. A failed record stays in the queue.
-3. Profile isolation. Each profile serves its own data through its own plugin host. The board follows the profile you are viewing.
-4. Native look. Built with the Hermes Desktop UI kit and theme tokens, including the standard diff colors. It inherits the desktop artwork background and veil panels.
+1. Zero core modifications. The plugin registers no tools and no hooks. All writes go through published plugin APIs: the public tool registry dispatch for memory and skill management, and the dashboard skill content APIs. Approval handling is removed entirely; decisions belong to the official slash command surfaces.
+2. One disclosed private reference. The public `memory` tool dispatch contract requires the caller to inject the on disk store, and no public store factory exists. The plugin therefore uses exactly one private import, `tools.memory_tool.load_on_disk_store`, solely to bind that store. This is disclosed in the catalog PR.
+3. Reviewed revision binding. Edits freeze the base hash of the content they were reviewed against; restores apply typed per target snapshots with conflict checks. Incompatible records are refused, never silently rebased or forced.
+4. Atomic skill batches. Skill operations run through the core executor with snapshot and rollback on failure. A failed record stays in the queue.
+5. Profile isolation. Each profile serves its own data through its own plugin host. The board follows the profile you are viewing.
+6. Native look. Built with the Hermes Desktop UI kit and theme tokens, including the standard diff colors. It inherits the desktop artwork background and veil panels.
 
 ## Requirements
 
@@ -42,24 +44,25 @@ English | [中文说明](#中文说明)
 
 ## Usage notes
 
-1. When you approve a record with only some operations ticked, the unticked operations are discarded. The board warns before this happens.
-2. A skill batch that contains a delete operation must be decided as a whole. The core executor requires delete to be the only operation in a batch.
-3. The status bar chip shows the pending count for the active profile and refreshes automatically.
-4. The plugin registers no tools and no hooks. It cannot change agent behavior on its own.
+1. Decisions are made in Hermes chat or the CLI. Copy the approve or reject command from a record and send it; the board refreshes the queue afterwards.
+2. With a write gate on, board edits are staged by the core. The save response shows the pending id and the command to approve it.
+3. Conflicts are explicit. If the on disk state changed after your edit base or after a history snapshot, the operation is refused and you refresh before retrying. Nothing is forced.
+4. A skill batch that contains a delete operation must be decided as a whole. The core executor requires delete to be the only operation in a batch.
+5. The status bar chip shows the pending count for the active profile and refreshes automatically.
 
 ## 中文说明
 
-Hermes 桌面端的记忆与技能审查看板插件。左侧功能栏直接进入，四个页签覆盖完整管理闭环。
+Hermes 桌面端的记忆与技能审查看板插件。左侧功能栏直接进入，四个页签覆盖审查、编辑与恢复。审批决定留在 Hermes 表面：看板提供可复制的斜杠命令，由你在聊天或命令行发送。
 
-1. 待批准。后台模型暂存的每一条记忆或技能写入都以记录形式列出，逐操作展示 diff。可整条批准或拒绝，也可勾选部分操作只批准勾选内容，支持一键全部批准与全部拒绝。待批内容可直接修改：展开操作编辑文本，保存后以原记录 ID 重新暂存，再批准。技能 frontmatter 保存时做 YAML 校验，内容缺陷可修复而非只能拒绝。
-2. 记忆。查看两类内置记忆的字符预算占用，直接新增、替换、删除条目。写入前比对磁盘状态，与代理并发写入的冲突会明确提示，不会静默覆盖。
-3. 技能。浏览技能包与子文件，源码与渲染预览切换，直接编辑、新建、归档、恢复、删除。危险操作均有确认。
-4. 历史。合并技能审计账本与插件记忆日志的时间线，任意变更可看 diff 并一键恢复到此变更前。目标在快照之后被改动时会阻止恢复，需显式强制。
-5. 门禁。按 profile 开关记忆与技能的写入审批，无需手改配置。
+1. 待批准。后台模型暂存的每一条记忆或技能写入都以只读记录列出，逐操作展示 diff。每条记录带可复制命令，如 `/memory approve <id>`、`/skills reject <id>`、`/skills diff <id>`。决定在 Hermes 聊天或命令行做出，与官方流程完全一致；看板不代为批准。
+2. 记忆。查看两类内置记忆的字符预算占用，经公共工具注册表新增、替换、删除条目。每次编辑冻结所审查磁盘基线的哈希；基线此后被改动则拒绝保存并提示冲突，不会静默覆盖。门禁开启时编辑由核心暂存，看板给出新待批 ID 与批准命令。
+3. 技能。浏览技能包与子文件，源码与渲染预览切换，经公共 API 编辑、新建、删除。支撑文件写入遵循核心契约，仅限 `assets/`、`references/`、`scripts/`、`templates/` 四目录。frontmatter 保存时做 YAML 校验。门禁开启时同样暂存并给出批准命令。
+4. 历史。合并技能审计账本与插件记忆日志的时间线，任意变更可看 diff，恢复按目标类型化快照逐目标执行并做冲突检查；目标在快照之后被改动时拒绝不兼容记录，无强制选项。
+5. 门禁。只读徽章按 profile 展示记忆与技能写入审批状态，附可复制的切换命令（`/memory approval on|off`、`/skills approval on|off`）。切换在 Hermes 表面完成，插件不代改。
 
 安装步骤与英文部分一致：复制到 root 与各 profile 的 `plugins/` 目录，逐 profile 执行 `hermes plugins enable memory-skill-board`，再在桌面端 设置 → 插件 中打开开关（统一包插件桌面端默认关闭，这是 Hermes 的安全机制，只需开启一次）。
 
-安全边界：插件不修改 Hermes 核心代码，不注册工具与钩子。所有批准都重放核心官方写入路径，与斜杠命令行为完全一致；技能批处理原子执行，失败自动回滚。
+安全边界：插件不修改 Hermes 核心代码，不注册工具与钩子，不处理审批。写入全部走公共插件 API；唯一私有引用是 `tools.memory_tool.load_on_disk_store`，仅用于满足公共 memory 工具 dispatch 契约要求的 store 注入，已在 catalog PR 中披露。编辑冻结基线哈希，恢复逐目标冲突检查，不兼容记录一律拒绝。
 
 ## License
 

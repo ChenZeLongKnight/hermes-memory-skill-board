@@ -2,18 +2,18 @@
  * Memory & Skill Board — Hermes desktop plugin.
  *
  * One page for the two stores the agent writes for itself: review staged
- * writes with git-style diffs, approve (check) or reject (cross) per record
- * and per operation, edit memory entries and skill files directly, and
- * browse or restore change history. Talks to its own profile-scoped backend
- * (dashboard/plugin_api.py) through ctx.rest; every write replays the core's
- * own apply path, so the board and the slash commands cannot drift.
+ * writes with git-style diffs (read-only; decisions stay on Hermes surfaces
+ * via copyable /memory and /skills commands), edit memory entries and skill
+ * files through the published tool registry, and browse or restore change
+ * history with per-target conflict checks. Talks to its own profile-scoped
+ * backend (dashboard/plugin_api.py) through ctx.rest.
  *
  * Plain ESM, loaded uncompiled — UI is jsx() calls, not JSX syntax.
  */
 
 import {
   host, useValue, cn, icons,
-  Button, Badge, Checkbox, ConfirmDialog, Dialog, DialogContent, DialogDescription,
+  Button, Badge, ConfirmDialog, Dialog, DialogContent,
   DialogFooter, DialogHeader, DialogTitle, EmptyState, ErrorState, Input, Loader,
   SearchField, SegmentedControl, Select, SelectContent, SelectItem, SelectTrigger,
   SelectValue, Separator, Switch, Tabs, TabsList, TabsTrigger, Textarea, Tip,
@@ -72,7 +72,7 @@ function useConfirm() {
         open: true,
         // SDK ConfirmDialog dismisses via onClose (cancel button, Esc, backdrop);
         // it has no onOpenChange prop. Guard on identity so a stale done-timer
-        // from a replaced ask (chained force-restore) cannot close the new one.
+        // from a replaced ask cannot close the new one.
         onClose: () => setState(cur => (cur === state ? null : cur)),
         title: state.title,
         description: state.description,
@@ -82,8 +82,7 @@ function useConfirm() {
         onConfirm: async () => {
           const s = state
           await s.onConfirm()
-          // Close only if this dialog was not replaced by a follow-up ask
-          // (e.g. the force-restore confirmation chained from changed_since).
+          // Close only if this dialog was not replaced by a follow-up ask.
           setState(cur => (cur === s ? null : cur))
         },
       })
@@ -91,27 +90,13 @@ function useConfirm() {
   return [ask, node]
 }
 
-async function decide(decisions) {
-  const res = await rest('/pending/decide', { method: 'POST', body: { decisions } })
-  invalidateAll()
-  return res
-}
-
-function summarizeResults(res, t) {
-  const results = (res && res.results) || []
-  const ok = results.filter(r => r.ok)
-  const failed = results.filter(r => !r.ok)
-  const approved = ok.filter(r => r.decision !== 'reject').length
-  const rejected = ok.filter(r => r.decision === 'reject').length
-  if (approved) notifyOk(t('approvedToast', approved))
-  if (rejected) notifyOk(t('rejectedToast', rejected))
-  const overwrites = []
-  for (const r of ok) {
-    for (const text of r.replaced || []) overwrites.push(text)
-    for (const text of r.removed || []) overwrites.push(text)
-  }
-  if (overwrites.length) {
-    notifyWarn(t('overwroteHint') + '\n' + overwrites.join('\n').slice(0, 600))
+async function copyCommand(cmd, t) {
+  if (!cmd) return
+  try {
+    await navigator.clipboard.writeText(cmd)
+    notifyOk(t('copiedToast', cmd))
+  } catch (e) {
+    notifyErr(errText(e))
   }
 }
 
@@ -210,43 +195,12 @@ function MarkdownView({ text }) {
 
 // ------------------------------------------------------------------ pending tab
 
-function OpView({ op, total, subsystem, recId, checked, onToggle, t }) {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [editErr, setEditErr] = useState('')
-  const [saving, setSaving] = useState(false)
-  const startEdit = useCallback(() => {
-    setDraft(op.edit_value || '')
-    setEditErr('')
-    setEditing(true)
-  }, [op.edit_value])
-  const saveEdit = useCallback(async () => {
-    setSaving(true)
-    setEditErr('')
-    try {
-      const res = await rest('/pending/edit', {
-        method: 'POST',
-        body: { id: recId, subsystem, index: op.index, content: draft },
-      })
-      if (res && res.ok) {
-        setEditing(false)
-        invalidateAll()
-        notifyOk(t('opEdited'))
-      } else {
-        setEditErr(errText(res && res.error))
-      }
-    } catch (e) {
-      setEditErr(errText(e))
-    } finally {
-      setSaving(false)
-    }
-  }, [recId, subsystem, op.index, draft, t])
+function OpView({ op, total, subsystem, t }) {
   const actionKey = 'op_' + op.action
   const actionLabel = t(actionKey) === actionKey ? op.action : t(actionKey)
   const head = jsxs('div', {
     className: 'flex min-w-0 items-center gap-2',
     children: [
-      jsx(Checkbox, { checked, onCheckedChange: () => onToggle(op.index), 'aria-label': t('opLabel', op.index + 1, total) }),
       jsxs('span', { className: 'shrink-0 font-mono text-[0.65rem] text-(--ui-text-tertiary)', children: t('opLabel', op.index + 1, total) }),
       jsx(Badge, { variant: op.destructive ? 'destructive' : 'muted', size: 'xs', children: actionLabel }),
       jsx('span', { className: 'truncate text-xs text-(--ui-text-secondary)', children: op.gist || op.name || op.target || '' }),
@@ -256,45 +210,10 @@ function OpView({ op, total, subsystem, recId, checked, onToggle, t }) {
       op.unpinned ? jsx(Badge, { variant: 'destructive', size: 'xs', children: t('unpinnedBadge') }) : null,
       op.drift === 'changed' ? jsx(Badge, { variant: 'warn', size: 'xs', children: t('driftChanged') }) : null,
       op.drift === 'gone' ? jsx(Badge, { variant: 'destructive', size: 'xs', children: t('driftGone') }) : null,
-      op.editable && !editing
-        ? jsx(Tip, {
-            label: t('editOp'),
-            children: jsx(Button, {
-              variant: 'ghost', size: 'icon-xs', onClick: startEdit,
-              'aria-label': t('editOp'),
-              children: jsx(icons.Pencil, { className: 'size-3.5' }),
-            }),
-          })
-        : null,
     ],
   })
   let body = null
-  if (editing) {
-    body = jsxs('div', {
-      className: 'flex flex-col gap-1.5',
-      children: [
-        jsx(Textarea, {
-          value: draft,
-          rows: 12,
-          autoFocus: true,
-          onChange: e => setDraft(e.target.value),
-          className: 'font-mono text-[0.7rem] leading-4',
-          'aria-label': t('editOp'),
-        }),
-        editErr
-          ? jsx('div', { className: 'whitespace-pre-wrap text-[0.68rem] leading-4 text-(--ui-diff-remove-foreground)', children: editErr })
-          : null,
-        jsxs('div', {
-          className: 'flex flex-wrap items-center gap-1.5',
-          children: [
-            jsx(Button, { size: 'xs', disabled: saving, onClick: saveEdit, children: t('saveOp') }),
-            jsx(Button, { size: 'xs', variant: 'ghost', disabled: saving, onClick: () => setEditing(false), children: t('cancelEdit') }),
-            jsx('span', { className: 'text-[0.65rem] text-(--ui-text-quaternary)', children: t('editPendingHint') }),
-          ],
-        }),
-      ],
-    })
-  } else if (subsystem === 'skills') {
+  if (subsystem === 'skills') {
     body = jsx(DiffView, { text: op.diff })
   } else if (op.action === 'add') {
     body = jsx(TintBlock, { kind: 'add', label: t('entryAfter'), text: op.content || '' })
@@ -313,24 +232,15 @@ function OpView({ op, total, subsystem, recId, checked, onToggle, t }) {
     ? jsx(TintBlock, { kind: 'add', label: t('currentEntry'), text: op.suggest || '' })
     : null
   return jsxs('div', {
-    className: cn('flex flex-col gap-1.5 rounded-[4px] p-2', !checked && 'opacity-45'),
+    className: 'flex flex-col gap-1.5 rounded-[4px] p-2',
     children: [head, driftBlock, body],
   })
 }
 
-function RecordRow({ rec, onApprove, onReject, onRebase, busy, t }) {
+function RecordRow({ rec, t }) {
   const [open, setOpen] = useState(false)
-  const [selected, setSelected] = useState(null) // null = all ops
-  const allIdx = useMemo(() => rec.ops.map(o => o.index), [rec])
-  const effective = selected === null ? allIdx : selected
-  const partial = selected !== null && selected.length < rec.ops.length
-  const toggleOp = useCallback(idx => {
-    setSelected(prev => {
-      const cur = prev === null ? allIdx : prev
-      return cur.includes(idx) ? cur.filter(i => i !== idx) : [...cur, idx].sort((a, b) => a - b)
-    })
-  }, [allIdx])
   const originAuto = rec.origin === 'background_review'
+  const cmds = rec.commands || {}
   return jsxs('div', {
     className: 'group flex flex-col gap-1.5 px-4 py-2.5 transition-colors hover:bg-(--chrome-action-hover)/50',
     children: [
@@ -354,8 +264,9 @@ function RecordRow({ rec, onApprove, onReject, onRebase, busy, t }) {
                   jsx(Badge, { variant: originAuto ? 'warn' : 'outline', size: 'xs', children: originAuto ? t('originAuto') : t('originForeground') }),
                   rec.destructive ? jsx(Badge, { variant: 'destructive', size: 'xs', children: t('destructiveBadge') }) : null,
                   rec.unpinned ? jsx(Badge, { variant: 'destructive', size: 'xs', children: t('unpinnedBadge') }) : null,
-                  rec.edited_at ? jsx(Badge, { variant: 'outline', size: 'xs', children: t('editedBadge') }) : null,
-                  rec.drifted ? jsx(Badge, { variant: 'warn', size: 'xs', children: t('driftBadge') }) : null,
+                  rec.drifted
+                    ? jsx(Tip, { label: t('driftHint'), children: jsx(Badge, { variant: 'warn', size: 'xs', children: t('driftBadge') }) })
+                    : null,
                   rec.over_budget ? jsx(Badge, { variant: 'warn', size: 'xs', children: t('budgetBadge') }) : null,
                   jsx('span', { className: 'font-mono text-[0.65rem] text-(--ui-text-quaternary)', children: rec.id }),
                   jsx('span', { className: 'text-[0.65rem] text-(--ui-text-quaternary)', children: relativeTime(rec.created_at * 1000) }),
@@ -367,34 +278,23 @@ function RecordRow({ rec, onApprove, onReject, onRebase, busy, t }) {
           jsxs('div', {
             className: 'flex shrink-0 items-center gap-1',
             children: [
-              rec.drifted
-                ? jsx(Tip, {
-                    label: t('rebase'),
-                    children: jsx(Button, {
-                      variant: 'ghost', size: 'icon-xs', disabled: busy,
-                      onClick: () => onRebase(rec),
-                      'aria-label': t('rebase'),
-                      children: jsx(icons.RefreshCw, { className: 'size-3.5' }),
-                    }),
-                  })
-                : null,
               jsx(Tip, {
-                label: t('approve'),
+                label: t('copyApprove'),
                 children: jsx(Button, {
-                  variant: 'ghost', size: 'icon-xs', disabled: busy || effective.length === 0,
+                  variant: 'ghost', size: 'icon-xs',
                   className: 'text-(--ui-diff-add-foreground) hover:bg-(--ui-diff-add-background)',
-                  onClick: () => onApprove(rec, selected),
-                  'aria-label': t('approve'),
+                  onClick: () => copyCommand(cmds.approve, t),
+                  'aria-label': t('copyApprove'),
                   children: jsx(icons.Check, { className: 'size-4' }),
                 }),
               }),
               jsx(Tip, {
-                label: t('reject'),
+                label: t('copyReject'),
                 children: jsx(Button, {
-                  variant: 'ghost', size: 'icon-xs', disabled: busy,
+                  variant: 'ghost', size: 'icon-xs',
                   className: 'text-(--ui-diff-remove-foreground) hover:bg-(--ui-diff-remove-background)',
-                  onClick: () => onReject(rec),
-                  'aria-label': t('reject'),
+                  onClick: () => copyCommand(cmds.reject, t),
+                  'aria-label': t('copyReject'),
                   children: jsx(icons.X, { className: 'size-4' }),
                 }),
               }),
@@ -406,11 +306,8 @@ function RecordRow({ rec, onApprove, onReject, onRebase, busy, t }) {
         ? jsxs('div', {
             className: 'ml-6 flex flex-col gap-1 border-l border-(--ui-stroke-secondary)/50 pl-3',
             children: [
-              jsx('div', { className: 'text-[0.65rem] text-(--ui-text-tertiary)', children: t('selectOpsHint') }),
-              ...rec.ops.map(op => jsx(OpView, {
-                op, total: rec.op_count, subsystem: rec.subsystem, recId: rec.id,
-                checked: effective.includes(op.index), onToggle: toggleOp, t,
-              }, op.index)),
+              jsx('div', { className: 'text-[0.65rem] text-(--ui-text-tertiary)', children: t('opsReadHint') }),
+              ...rec.ops.map(op => jsx(OpView, { op, total: rec.op_count, subsystem: rec.subsystem, t }, op.index)),
             ],
           })
         : null,
@@ -420,96 +317,8 @@ function RecordRow({ rec, onApprove, onReject, onRebase, busy, t }) {
 
 function PendingTab({ profile, t }) {
   const [filter, setFilter] = useState('all')
-  const [busy, setBusy] = useState(false)
-  const [ask, confirmNode] = useConfirm()
-  const [results, setResults] = useState(null)
   const query = useBoardQuery(profile, ['pending', filter], '/pending?subsystem=' + filter, { refetchInterval: 10000 })
   const records = (query.data && query.data.records) || []
-
-  const runDecide = useCallback(async decisions => {
-    setBusy(true)
-    try {
-      const res = await decide(decisions)
-      summarizeResults(res, t)
-      const failed = ((res && res.results) || []).filter(r => !r.ok)
-      if (failed.length) setResults(res.results)
-    } catch (e) {
-      notifyErr(errText(e))
-    } finally {
-      setBusy(false)
-    }
-  }, [t])
-
-  const onRebase = useCallback(rec => {
-    ask({
-      title: t('rebaseTitle'),
-      confirmLabel: t('rebaseConfirm'),
-      description: jsxs('div', {
-        className: 'flex flex-col gap-1.5',
-        children: [
-          jsx('div', { children: rec.summary }),
-          jsx('div', { className: 'text-(--ui-text-tertiary)', children: t('rebaseBody') }),
-        ],
-      }),
-      onConfirm: async () => {
-        try {
-          const res = await rest('/pending/rebase', { method: 'POST', body: { id: rec.id, subsystem: rec.subsystem } })
-          invalidateAll()
-          if (res && res.ok) notifyOk(t('rebaseOk', (res.rebased || []).length, (res.dropped || []).length))
-          else notifyErr(errText(res && res.error))
-        } catch (e) {
-          notifyErr(errText(e))
-        }
-      },
-    })
-  }, [ask, t])
-
-  const onApprove = useCallback((rec, selected) => {
-    const ops = selected === null ? null : selected
-    const partial = ops !== null && ops.length < rec.ops.length
-    const run = () => runDecide([{ id: rec.id, subsystem: rec.subsystem, decision: 'approve', ops }])
-    if (rec.destructive || partial || rec.unpinned) {
-      ask({
-        title: t('confirmApproveTitle'),
-        destructive: rec.destructive,
-        confirmLabel: t('approve'),
-        description: jsxs('div', {
-          className: 'flex flex-col gap-1.5',
-          children: [
-            jsx('div', { children: rec.summary }),
-            partial ? jsx('div', { className: 'text-(--ui-diff-remove-foreground)', children: t('partialWarn', ops.length, rec.op_count) }) : null,
-            rec.destructive ? jsx('div', { className: 'text-(--ui-text-tertiary)', children: t('destructiveHint') }) : null,
-            rec.unpinned ? jsx('div', { className: 'text-(--ui-diff-remove-foreground)', children: t('unpinnedHint') }) : null,
-          ],
-        }),
-        onConfirm: run,
-      })
-    } else {
-      run()
-    }
-  }, [ask, runDecide, t])
-
-  const onReject = useCallback(rec => {
-    ask({
-      title: t('confirmRejectTitle'),
-      description: rec.summary || rec.id,
-      confirmLabel: t('reject'),
-      destructive: true,
-      onConfirm: () => runDecide([{ id: rec.id, subsystem: rec.subsystem, decision: 'reject' }]),
-    })
-  }, [ask, runDecide, t])
-
-  const bulk = useCallback(kind => {
-    if (!records.length) return
-    const destructiveCount = records.filter(r => r.destructive).length
-    ask({
-      title: kind === 'approve' ? t('confirmBulkApprove', records.length, destructiveCount) : t('confirmBulkReject', records.length),
-      destructive: true,
-      confirmLabel: kind === 'approve' ? t('approveAll') : t('rejectAll'),
-      description: t('bulkDesc'),
-      onConfirm: () => runDecide(records.map(r => ({ id: r.id, subsystem: r.subsystem, decision: kind }))),
-    })
-  }, [records, ask, runDecide, t])
 
   if (query.isLoading) return jsx('div', { className: 'flex justify-center p-8', children: jsx(Loader, {}) })
   if (query.isError) {
@@ -536,66 +345,20 @@ function PendingTab({ profile, t }) {
             ],
           }),
           jsx('div', { className: 'flex-1' }),
-          jsx(Button, { variant: 'default', size: 'xs', disabled: busy || !records.length, onClick: () => bulk('approve'), children: t('approveAll') }),
-          jsx(Button, { variant: 'destructiveOutline', size: 'xs', disabled: busy || !records.length, onClick: () => bulk('reject'), children: t('rejectAll') }),
           jsx(Button, { variant: 'ghost', size: 'icon-xs', onClick: () => query.refetch(), 'aria-label': t('refresh'), children: jsx(icons.RefreshCw, { className: 'size-3.5' }) }),
         ],
+      }),
+      jsx('div', {
+        className: 'mx-4 mb-2 rounded-[4px] border-l-2 border-(--ui-accent) bg-(--ui-bg-quaternary)/40 px-2.5 py-1.5 text-[0.68rem] leading-4 text-(--ui-text-secondary)',
+        children: t('decideHint'),
       }),
       jsx(Separator, {}),
       records.length === 0
         ? jsx('div', { className: 'flex flex-1 items-center justify-center p-6', children: jsx(EmptyState, { title: t('pendingEmpty'), description: t('pendingEmptyHint') }) })
         : jsx('div', {
             className: 'min-h-0 flex-1 divide-y divide-(--ui-stroke-secondary)/40 overflow-auto',
-            children: records.map(rec => jsx(RecordRow, { rec, onApprove, onReject, onRebase, busy, t }, rec.id)),
+            children: records.map(rec => jsx(RecordRow, { rec, t }, rec.id)),
           }),
-      results
-        ? jsx(Dialog, {
-            open: true,
-            onOpenChange: o => { if (!o) setResults(null) },
-            children: jsxs(DialogContent, {
-              className: 'max-w-lg',
-              children: [
-                jsxs(DialogHeader, {
-                  children: [
-                    jsx(DialogTitle, { children: t('resultsTitle') }),
-                    jsx(DialogDescription, { children: t('resultsHint') }),
-                  ],
-                }),
-                jsx('div', {
-                  className: 'flex max-h-80 flex-col gap-1.5 overflow-auto',
-                  children: results.map(r => jsxs('div', {
-                    className: 'flex items-start gap-2 rounded-[4px] bg-(--ui-bg-quaternary)/40 p-2',
-                    children: [
-                      jsx(r.ok ? icons.Check : icons.X, {
-                        className: cn('mt-0.5 size-3.5 shrink-0', r.ok ? 'text-(--ui-diff-add-foreground)' : 'text-(--ui-diff-remove-foreground)'),
-                      }),
-                      jsxs('div', {
-                        className: 'flex min-w-0 flex-1 flex-col gap-0.5',
-                        children: [
-                          jsxs('div', {
-                            className: 'flex items-center gap-1.5',
-                            children: [
-                              jsx('span', { className: 'font-mono text-[0.65rem] text-(--ui-text-tertiary)', children: r.id }),
-                              jsx(Badge, { variant: r.ok ? 'default' : 'destructive', size: 'xs', children: r.decision === 'reject' ? t('reject') : t('approve') }),
-                            ],
-                          }),
-                          r.ok ? null : jsx('div', {
-                            className: 'whitespace-pre-wrap break-words text-[0.68rem] leading-4 text-(--ui-diff-remove-foreground)',
-                            children: errText(r.error),
-                          }),
-                        ],
-                      }),
-                    ],
-                  }, r.id)),
-                }),
-                jsx(DialogFooter, {
-                  children: jsx(Button, { variant: 'secondary', onClick: () => setResults(null), children: t('close') }),
-                }),
-              ],
-            }),
-          })
-        : null,
-      confirmNode,
     ],
   })
 }
@@ -641,7 +404,8 @@ function MemorySection({ target, state, t }) {
         else notifyErr(res.error || t('saveFailed'))
         return
       }
-      notifyOk(t('savedToast'))
+      if (res.staged) notifyWarn(t('stagedToast', res.pending_id))
+      else notifyOk(t('savedToast'))
       setEditing(null)
       invalidateAll()
     } catch (e) {
@@ -664,7 +428,8 @@ function MemorySection({ target, state, t }) {
           else notifyErr(res.error || t('saveFailed'))
           return
         }
-        notifyOk(t('savedToast'))
+        if (res.staged) notifyWarn(t('stagedToast', res.pending_id))
+        else notifyOk(t('savedToast'))
         invalidateAll()
       },
     })
@@ -799,7 +564,8 @@ function SkillDetail({ skill, t, onChanged }) {
         else notifyErr(res.error || t('saveFailed'))
         return
       }
-      notifyOk(t('savedToast'))
+      if (res.staged) notifyWarn(t('stagedToast', res.pending_id))
+      else notifyOk(t('savedToast'))
       setMode('source')
       invalidateAll()
     } catch (e) {
@@ -818,7 +584,8 @@ function SkillDetail({ skill, t, onChanged }) {
       onConfirm: async () => {
         const res = await rest('/skills/' + action, { method: 'POST', body: { name: skill.name } })
         if (!res.ok) { notifyErr(res.error || res.message || t('saveFailed')); return }
-        notifyOk(t('savedToast'))
+        if (res.staged) notifyWarn(t('stagedToast', res.pending_id))
+        else notifyOk(t('savedToast'))
         invalidateAll()
         onChanged && onChanged()
       },
@@ -848,18 +615,13 @@ function SkillDetail({ skill, t, onChanged }) {
                 : null,
             ],
           }),
-          skill.archived
-            ? jsx(Button, { variant: 'secondary', size: 'xs', onClick: () => skillAction('restore', { title: t('confirmRestoreSkill', skill.name), confirmLabel: t('restore') }), children: t('restore') })
-            : jsxs(Fragment, {
-                children: [
-                  jsx(Button, { variant: 'secondary', size: 'xs', onClick: () => skillAction('archive', { title: t('confirmArchive', skill.name), confirmLabel: t('archive') }), children: t('archive') }),
-                  jsx(Button, {
-                    variant: 'destructiveOutline', size: 'xs',
-                    onClick: () => skillAction('delete', { title: t('confirmDeleteSkill', skill.name), description: t('deleteSkillHint'), confirmLabel: t('delete'), destructive: true }),
-                    children: t('delete'),
-                  }),
-                ],
-              }),
+          !skill.archived
+            ? jsx(Button, {
+                variant: 'destructiveOutline', size: 'xs',
+                onClick: () => skillAction('delete', { title: t('confirmDeleteSkill', skill.name), description: t('deleteSkillHint'), confirmLabel: t('delete'), destructive: true }),
+                children: t('delete'),
+              })
+            : null,
         ],
       }),
       jsx(Separator, {}),
@@ -958,7 +720,8 @@ function SkillsTab({ profile, t }) {
         body: { name: createForm.name, category: createForm.category || null, content },
       })
       if (!res.ok) { notifyErr(res.error || t('saveFailed')); return }
-      notifyOk(t('savedToast'))
+      if (res.staged) notifyWarn(t('stagedToast', res.pending_id))
+      else notifyOk(t('savedToast'))
       setCreateOpen(false)
       setCreateForm({ name: '', category: '', content: '' })
       setSelected(createForm.name)
@@ -1132,28 +895,21 @@ function HistoryTab({ profile, t }) {
   })
   const diff = diffQuery.data
 
-  const doRestore = useCallback(force => {
+  const doRestore = useCallback(() => {
     if (!selected) return
     return async () => {
-      const res = await rest('/history/restore', { method: 'POST', body: { source: selected.source, id: selected.id, force } })
+      const res = await rest('/history/restore', { method: 'POST', body: { source: selected.source, id: selected.id } })
       if (!res.ok) {
-        if (res.error === 'changed_since' && !force) {
-          ask({
-            title: t('changedSince'),
-            description: res.message || t('changedSinceHint'),
-            confirmLabel: t('forceRestore'),
-            destructive: true,
-            onConfirm: doRestore(true),
-          })
-          return
-        }
-        notifyErr(res.error || res.message || t('saveFailed'))
+        if (res.error === 'changed_since') notifyWarn(t('incompatibleRestore'))
+        else notifyErr(res.error || res.message || t('saveFailed'))
+        invalidateAll()
         return
       }
-      notifyOk(t('restoredToast'))
+      if (res.staged) notifyWarn(t('stagedToast', res.pending_id))
+      else notifyOk(t('restoredToast'))
       invalidateAll()
     }
-  }, [selected, ask, t])
+  }, [selected, t])
 
   const onRestore = useCallback(() => {
     ask({
@@ -1161,7 +917,7 @@ function HistoryTab({ profile, t }) {
       description: t('restoreHint'),
       confirmLabel: t('restoreVersion'),
       destructive: true,
-      onConfirm: doRestore(false),
+      onConfirm: doRestore(),
     })
   }, [ask, doRestore, t])
 
@@ -1257,35 +1013,23 @@ function HistoryTab({ profile, t }) {
 
 // ------------------------------------------------------------------ page chrome
 
-function GateSwitch({ label, hint, checked, onChange, disabled }) {
+function GateRow({ label, hint, on, command, t }) {
   return jsx(Tip, {
     label: hint,
     children: jsxs('div', {
       className: 'flex items-center gap-1.5',
       children: [
-        jsx(Switch, { size: 'xs', checked, onCheckedChange: onChange, disabled, 'aria-label': label }),
+        jsx(Badge, { variant: on ? 'default' : 'muted', size: 'xs', children: on ? t('gateOn') : t('gateOff') }),
         jsx('span', { className: 'text-[0.68rem] text-(--ui-text-secondary)', children: label }),
+        jsx(Button, { variant: 'ghost', size: 'xs', 'aria-label': t('copyGateCmd'), onClick: () => copyCommand(command, t), children: t('copyCmd') }),
       ],
     }),
   })
 }
 
 function BoardHeader({ profile, overview, t }) {
-  const [busy, setBusy] = useState(false)
-  const setGate = useCallback(async (subsystem, enabled) => {
-    setBusy(true)
-    try {
-      const res = await rest('/gates', { method: 'POST', body: { subsystem, enabled } })
-      if (!res.ok) notifyErr(res.error || t('saveFailed'))
-      else notifyOk(t('savedToast'))
-      invalidateAll()
-    } catch (e) {
-      notifyErr(errText(e))
-    } finally {
-      setBusy(false)
-    }
-  }, [t])
   const gates = (overview && overview.gates) || {}
+  const reviewOn = !!(overview && overview.background_review)
   return jsxs('div', {
     className: 'flex flex-col gap-2 px-5 pt-4 pb-3',
     children: [
@@ -1311,9 +1055,9 @@ function BoardHeader({ profile, overview, t }) {
       jsxs('div', {
         className: 'flex flex-wrap items-center gap-4',
         children: [
-          jsx(GateSwitch, { label: t('gateMemory'), hint: t('gateHint'), checked: !!gates.memory, disabled: busy || !overview, onChange: v => setGate('memory', v) }),
-          jsx(GateSwitch, { label: t('gateSkills'), hint: t('gateHint'), checked: !!gates.skills, disabled: busy || !overview, onChange: v => setGate('skills', v) }),
-          jsx(GateSwitch, { label: t('gateReview'), hint: t('gateReviewHint'), checked: !!(overview && overview.background_review), disabled: busy || !overview, onChange: v => setGate('background_review', v) }),
+          jsx(GateRow, { label: t('gateMemory'), hint: t('gateHint'), on: !!gates.memory, command: gates.memory ? '/memory approval off' : '/memory approval on', t }),
+          jsx(GateRow, { label: t('gateSkills'), hint: t('gateHint'), on: !!gates.skills, command: gates.skills ? '/skills approval off' : '/skills approval on', t }),
+          jsx(GateRow, { label: t('gateReview'), hint: t('gateReviewHint'), on: reviewOn, command: 'hermes config set auxiliary.background_review.enabled ' + (reviewOn ? 'false' : 'true'), t }),
           jsx('span', { className: 'text-[0.65rem] text-(--ui-text-quaternary)', children: t('pageSub') }),
         ],
       }),
@@ -1386,7 +1130,7 @@ function StatusChip() {
 const ZH = {
   navLabel: '记忆与技能',
   pageTitle: '记忆与技能看板',
-  pageSub: '查看变更，逐项批准，直接编辑',
+  pageSub: '审查 diff，公共路径编辑，冲突检查恢复',
   tabPending: '待批准',
   tabMemory: '记忆',
   tabSkills: '技能',
@@ -1394,8 +1138,12 @@ const ZH = {
   gateMemory: '记忆门禁',
   gateSkills: '技能门禁',
   gateReview: '后台学习',
-  gateHint: '开启后，代理写入先入待批队列，由你决定',
+  gateHint: '开启后代理写入先暂存；决定在聊天用命令完成，复制命令可切换门禁',
   gateReviewHint: '回合结束后的自动记忆与技能整理',
+  gateOn: '开',
+  gateOff: '关',
+  copyCmd: '复制命令',
+  copyGateCmd: '复制切换门禁的命令',
   refresh: '刷新',
   expand: '展开',
   pendingEmpty: '没有待批准的写入',
@@ -1405,21 +1153,16 @@ const ZH = {
   filterSkills: '技能',
   driftChanged: '条目已变化',
   driftGone: '目标已不存在',
-  driftBadge: '需重对齐',
+  driftBadge: '与当前不符',
+  driftHint: '锚定原文与当前记忆不符：建议在聊天拒绝该记录，让代理重做',
   budgetBadge: '超字符预算',
   currentEntry: '当前实际条目',
-  rebase: '重对齐到当前记忆',
-  rebaseTitle: '重对齐这条待批',
-  rebaseBody: '把已变化条目的定位更新为当前记忆原文，目标已被删除的 remove 操作会被丢弃。无法重对齐的操作保留，可编辑或拒绝。记录 ID 不变。',
-  rebaseConfirm: '重对齐',
-  rebaseOk: '重对齐完成：更新 {0} 项，丢弃 {1} 项',
-  resultsTitle: '逐条结果',
-  resultsHint: '失败的记录保留在队列。按提示重对齐、编辑或拒绝后，再批准其余记录。',
-  close: '关闭',
-  approveAll: '全部批准',
-  rejectAll: '全部拒绝',
-  approve: '批准',
-  reject: '拒绝',
+  decideHint: '审批决定在 Hermes 聊天或命令行完成：复制记录上的命令发送即可，如 /memory approve <id>、/skills reject <id>。看板只负责审查与编辑。',
+  copyApprove: '复制批准命令',
+  copyReject: '复制拒绝命令',
+  copiedToast: cmd => `已复制：${cmd}`,
+  stagedToast: id => `门禁开启：已暂存为待批 ${id}，请在聊天用对应 approve 命令批准`,
+  opsReadHint: '只读审查：操作明细与 diff',
   originAuto: '后台自动',
   originForeground: '前台',
   destructiveBadge: '含删除',
@@ -1427,19 +1170,6 @@ const ZH = {
   opsCount: n => `${n} 个操作`,
   opLabel: (i, n) => `操作 ${i}/${n}`,
   dependsOn: n => `依赖操作 ${n} 的新建`,
-  unpinnedHint: '这条删除无法定位目标条目，批准会被核心拒绝，建议拒绝后让代理重做',
-  destructiveHint: '含删除或整条覆盖，请看清下方原文再批准',
-  selectOpsHint: '勾选要应用的操作，未勾选的会在批准时一并丢弃',
-  partialWarn: (a, b) => `只应用 ${a}/${b} 个操作，其余操作将被丢弃`,
-  confirmApproveTitle: '批准这条写入？',
-  confirmRejectTitle: '拒绝这条写入？',
-  confirmBulkApprove: (n, d) => `批准全部 ${n} 条待批写入${d ? `，其中 ${d} 条含删除或覆盖` : ''}？`,
-  confirmBulkReject: n => `拒绝全部 ${n} 条待批写入？`,
-  bulkDesc: '暂存内容被拒绝后不会写入，也无法找回',
-  approvedToast: n => `已批准 ${n} 条写入`,
-  rejectedToast: n => `已拒绝 ${n} 条写入`,
-  failedToast: (n, e) => `${n} 条失败：${e}`,
-  overwroteHint: '以下原条目被整条覆盖或删除，需要的话请手动补回',
   memoryNotes: '代理笔记',
   memoryUser: '用户资料',
   chars: (c, l) => `${c} / ${l} 字符`,
@@ -1464,15 +1194,11 @@ const ZH = {
   provenanceUser: '用户',
   archivedBadge: '已归档',
   newSkill: '新建技能',
-  archive: '归档',
-  restore: '恢复',
   delete: '删除',
   files: '文件',
   sourceView: '源码',
   previewView: '预览',
   editFile: '编辑文件',
-  confirmArchive: name => `归档技能 ${name}？可随时恢复。`,
-  confirmRestoreSkill: name => `恢复技能 ${name}？`,
   confirmDeleteSkill: name => `永久删除技能 ${name}？`,
   deleteSkillHint: '此操作不可恢复，建议先归档',
   skillName: '名称',
@@ -1485,11 +1211,9 @@ const ZH = {
   historyPickHint: '左侧时间线点开即可查看前后 diff',
   searchHistory: '搜索技能或主题',
   restoreVersion: '恢复到此变更前',
-  confirmRestore: '恢复将覆盖当前内容，确定？',
-  restoreHint: '会把这条变更涉及的文件还原到变更前的状态',
-  changedSince: '此后又有新变更',
-  changedSinceHint: '强制恢复会覆盖这些新内容',
-  forceRestore: '强制恢复',
+  confirmRestore: '按快照重建涉及的目标，确定？',
+  restoreHint: '把涉及目标还原到变更前快照；此后已有新变更则拒绝恢复。门禁开启时先暂存待批',
+  incompatibleRestore: '与当前状态不兼容：此后已有新变更，恢复被拒绝以保护新内容',
   restoredToast: '已恢复',
   actorUser: '面板',
   actorAgent: '代理',
@@ -1523,12 +1247,6 @@ const ZH = {
   act_approve: '批准',
   act_reject: '拒绝',
   act_edit_pending: '改待批',
-  editOp: '编辑内容',
-  saveOp: '保存',
-  cancelEdit: '取消',
-  opEdited: '已保存，diff 已刷新',
-  editPendingHint: '保存即重新暂存，批准时写入修改后的内容',
-  editedBadge: '已编辑',
   act_gate: '门禁',
   act_pre_rollback: '回滚快照',
   act_add: '新增',
@@ -1540,7 +1258,7 @@ const ZH = {
 const EN = {
   navLabel: 'Memory & Skills',
   pageTitle: 'Memory & Skill Board',
-  pageSub: 'Review changes, approve per item, edit directly',
+  pageSub: 'Review diffs, edit via published paths, restore with conflict checks',
   tabPending: 'Pending',
   tabMemory: 'Memory',
   tabSkills: 'Skills',
@@ -1548,8 +1266,12 @@ const EN = {
   gateMemory: 'Memory gate',
   gateSkills: 'Skill gate',
   gateReview: 'Background review',
-  gateHint: 'When on, agent writes wait here for your decision',
+  gateHint: 'When on, agent writes stage first; decide in chat with commands. Copy a command to flip the gate',
   gateReviewHint: 'End-of-turn automatic memory and skill review',
+  gateOn: 'on',
+  gateOff: 'off',
+  copyCmd: 'Copy cmd',
+  copyGateCmd: 'Copy the command that flips this gate',
   refresh: 'Refresh',
   expand: 'Expand',
   pendingEmpty: 'No pending writes',
@@ -1559,21 +1281,16 @@ const EN = {
   filterSkills: 'Skills',
   driftChanged: 'entry changed',
   driftGone: 'target gone',
-  driftBadge: 'needs rebase',
+  driftBadge: 'incompatible',
+  driftHint: 'Pinned text no longer matches live memory: reject it in chat and let the agent redo.',
   budgetBadge: 'over char budget',
   currentEntry: 'current live entry',
-  rebase: 'Rebase onto current memory',
-  rebaseTitle: 'Rebase this pending record',
-  rebaseBody: 'Re-pin changed entries to the current memory text. Removes whose target already vanished are dropped. Ops that cannot be re-pinned stay for edit or reject. The record id is kept.',
-  rebaseConfirm: 'Rebase',
-  rebaseOk: 'Rebased: {0} re-pinned, {1} dropped',
-  resultsTitle: 'Per record results',
-  resultsHint: 'Failed records stay in the queue. Rebase, edit, or reject them as hinted, then approve the rest.',
-  close: 'Close',
-  approveAll: 'Approve all',
-  rejectAll: 'Reject all',
-  approve: 'Approve',
-  reject: 'Reject',
+  decideHint: 'Decisions stay on Hermes surfaces: copy a command on a record and send it in chat or CLI, e.g. /memory approve <id> or /skills reject <id>. The board only reviews and edits.',
+  copyApprove: 'Copy approve command',
+  copyReject: 'Copy reject command',
+  copiedToast: cmd => `Copied: ${cmd}`,
+  stagedToast: id => `Gate on: staged as pending ${id}; approve it in chat with the matching approve command`,
+  opsReadHint: 'Read-only review: operations and diffs',
   originAuto: 'Auto',
   originForeground: 'Foreground',
   destructiveBadge: 'Destructive',
@@ -1581,19 +1298,6 @@ const EN = {
   opsCount: n => `${n} ops`,
   opLabel: (i, n) => `Op ${i}/${n}`,
   dependsOn: n => `Depends on op ${n} create`,
-  unpinnedHint: 'This removal has no pinned target entry; the core will refuse it. Reject and let the agent redo.',
-  destructiveHint: 'Contains removals or whole-entry overwrites. Read the text below before approving.',
-  selectOpsHint: 'Check the ops to apply; unchecked ones are discarded on approve',
-  partialWarn: (a, b) => `Only ${a}/${b} ops will apply; the rest are discarded`,
-  confirmApproveTitle: 'Approve this write?',
-  confirmRejectTitle: 'Reject this write?',
-  confirmBulkApprove: (n, d) => `Approve all ${n} pending writes${d ? `, ${d} destructive` : ''}?`,
-  confirmBulkReject: n => `Reject all ${n} pending writes?`,
-  bulkDesc: 'Rejected staged content is never written and cannot be recovered',
-  approvedToast: n => `Approved ${n} write(s)`,
-  rejectedToast: n => `Rejected ${n} write(s)`,
-  failedToast: (n, e) => `${n} failed: ${e}`,
-  overwroteHint: 'These previous entries were overwritten or removed; re-add anything you still need',
   memoryNotes: 'Agent notes',
   memoryUser: 'User profile',
   chars: (c, l) => `${c} / ${l} chars`,
@@ -1618,15 +1322,11 @@ const EN = {
   provenanceUser: 'User',
   archivedBadge: 'Archived',
   newSkill: 'New skill',
-  archive: 'Archive',
-  restore: 'Restore',
   delete: 'Delete',
   files: 'Files',
   sourceView: 'Source',
   previewView: 'Preview',
   editFile: 'Edit file',
-  confirmArchive: name => `Archive skill ${name}? You can restore it anytime.`,
-  confirmRestoreSkill: name => `Restore skill ${name}?`,
   confirmDeleteSkill: name => `Permanently delete skill ${name}?`,
   deleteSkillHint: 'This cannot be undone; consider archiving first',
   skillName: 'Name',
@@ -1639,11 +1339,9 @@ const EN = {
   historyPickHint: 'Open a timeline row to see its before/after diff',
   searchHistory: 'Search skill or subject',
   restoreVersion: 'Restore to before this change',
-  confirmRestore: 'Restoring overwrites current content. Continue?',
-  restoreHint: 'Files touched by this change go back to their before state',
-  changedSince: 'Newer changes exist',
-  changedSinceHint: 'Forcing the restore overwrites them',
-  forceRestore: 'Force restore',
+  confirmRestore: 'Rebuild the touched targets from the snapshot. Continue?',
+  restoreHint: 'Touched targets go back to their before snapshot; newer changes refuse the restore. With a gate on it stages first',
+  incompatibleRestore: 'Incompatible record: newer changes exist; restore refused to protect them',
   restoredToast: 'Restored',
   actorUser: 'Board',
   actorAgent: 'Agent',
@@ -1677,12 +1375,6 @@ const EN = {
   act_approve: 'approve',
   act_reject: 'reject',
   act_edit_pending: 'edit staged',
-  editOp: 'Edit content',
-  saveOp: 'Save',
-  cancelEdit: 'Cancel',
-  opEdited: 'Saved. Diff refreshed.',
-  editPendingHint: 'Saving re-stages the record; approval writes the edited content.',
-  editedBadge: 'edited',
   act_gate: 'gate',
   act_pre_rollback: 'pre-rollback',
   act_add: 'add',
@@ -1696,7 +1388,7 @@ const EN = {
 export default {
   id: ID,
   name: 'Memory & Skill Board',
-  description: 'Review, approve, edit and restore memory and skill changes',
+  description: 'Review staged writes, edit via published tool paths, restore with conflict checks',
   defaultEnabled: true,
   register(ctx) {
     CTX = ctx
