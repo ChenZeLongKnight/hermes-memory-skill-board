@@ -329,12 +329,8 @@ function RecordRow({ rec, t, sel, onToggle }) {
   })
 }
 
-function BasketPanel({ kind, members, totals, t, onCopy, onClear, onRemove, onAddAll, addAllEnabled }) {
+function BasketPanel({ kind, members, t, onCopy, onClear, onRemove, onAddAll, addAllEnabled }) {
   const approve = kind === 'approve'
-  const allHint = ['memory', 'skills'].some(sub => {
-    const n = members.filter(r => r.subsystem === sub).length
-    return n > 0 && n === totals[sub]
-  })
   return jsxs('div', {
     className: 'flex flex-col gap-2 rounded-[6px] border border-(--ui-stroke-secondary)/50 bg-(--ui-bg-quaternary)/30 p-2.5',
     children: [
@@ -365,7 +361,6 @@ function BasketPanel({ kind, members, totals, t, onCopy, onClear, onRemove, onAd
                   jsx(Button, { variant: 'ghost', size: 'icon-xs', 'aria-label': t('removeMember'), onClick: () => onRemove(r.id), children: jsx(icons.X, { className: 'size-3' }) }),
                 ],
               }, r.id)),
-              allHint ? jsx('div', { className: 'text-[0.65rem] leading-4 text-(--ui-text-tertiary)', children: t('packAllHint') }) : null,
             ],
           }),
       jsxs('div', {
@@ -426,10 +421,6 @@ function PendingTab({ profile, t }) {
     approve: records.some(r => sel[r.id] !== 'approve'),
     reject: records.some(r => sel[r.id] !== 'reject'),
   }), [records, sel])
-  const totals = useMemo(() => ({
-    memory: allRecords.filter(r => r.subsystem === 'memory').length,
-    skills: allRecords.filter(r => r.subsystem === 'skills').length,
-  }), [allRecords])
   const basket = useCallback(kind => allRecords.filter(r => sel[r.id] === kind), [allRecords, sel])
   const copyPack = useCallback(kind => {
     const members = basket(kind)
@@ -438,15 +429,13 @@ function PendingTab({ profile, t }) {
     const cmds = []
     for (const sub of ['memory', 'skills']) {
       const ids = members.filter(r => r.subsystem === sub).map(r => r.id)
-      if (!ids.length) continue
-      if (ids.length === totals[sub]) cmds.push(`/${sub} ${verb} all`)
-      else cmds.push(...ids.map(id => `/${sub} ${verb} ${id}`))
+      cmds.push(...ids.map(id => `/${sub} ${verb} ${id}`))
     }
     navigator.clipboard.writeText(cmds.join('\n')).then(() => {
       if (cmds.length === 1) notifyOk(t('copiedToast', cmds[0]))
       else notifyOk(t('packToast', cmds.length))
     }).catch(e => notifyErr(errText(e)))
-  }, [basket, totals, t])
+  }, [basket, t])
 
   if (query.isLoading) return jsx('div', { className: 'flex justify-center p-8', children: jsx(Loader, {}) })
   if (query.isError) {
@@ -494,12 +483,12 @@ function PendingTab({ profile, t }) {
             className: 'flex w-[248px] shrink-0 flex-col gap-3 overflow-auto border-l border-(--ui-stroke-secondary)/40 p-3',
             children: [
               jsx(BasketPanel, {
-                kind: 'approve', members: basket('approve'), totals, t,
+                kind: 'approve', members: basket('approve'), t,
                 onCopy: () => copyPack('approve'), onClear: () => clearKind('approve'), onRemove: id => toggle(id, 'approve'),
                 onAddAll: () => addAll('approve'), addAllEnabled: canAddAll.approve,
               }),
               jsx(BasketPanel, {
-                kind: 'reject', members: basket('reject'), totals, t,
+                kind: 'reject', members: basket('reject'), t,
                 onCopy: () => copyPack('reject'), onClear: () => clearKind('reject'), onRemove: id => toggle(id, 'reject'),
                 onAddAll: () => addAll('reject'), addAllEnabled: canAddAll.reject,
               }),
@@ -1048,7 +1037,7 @@ function HistoryTab({ profile, t }) {
     return async () => {
       const res = await rest('/history/restore', { method: 'POST', body: { source: selected.source, id: selected.id } })
       if (!res.ok) {
-        if (res.error === 'changed_since') notifyWarn(t('incompatibleRestore'))
+        if (res.error === 'changed_since' || res.error === 'missing_after_state' || res.error === 'incompatible_restore') notifyWarn(t('incompatibleRestore'))
         else notifyErr(res.error || res.message || t('saveFailed'))
         invalidateAll()
         return
@@ -1175,7 +1164,7 @@ function GateRow({ label, hint, on, command, t }) {
   })
 }
 
-function BoardHeader({ profile, overview, t }) {
+function BoardHeader({ profile, overview, pendingTotal, onPending, t }) {
   const gates = (overview && overview.gates) || {}
   const reviewOn = !!(overview && overview.background_review)
   return jsxs('div', {
@@ -1197,6 +1186,15 @@ function BoardHeader({ profile, overview, t }) {
             ],
           }),
           jsx('div', { className: 'flex-1' }),
+          pendingTotal > 0 ? jsx(Button, {
+            variant: 'ghost', size: 'xs', onClick: onPending,
+            className: 'gap-1.5 text-(--ui-diff-remove-foreground)',
+            'aria-label': t('pendingBadgeHint', pendingTotal), title: t('pendingBadgeHint', pendingTotal),
+            children: jsxs(Fragment, { children: [
+              jsx('span', { className: 'size-1.5 rounded-full bg-(--ui-diff-remove-foreground)' }),
+              jsxs('span', { className: 'text-[0.68rem] font-medium', children: [String(pendingTotal), ' ', t('pendingBadge')] }),
+            ] }),
+          }) : null,
           jsx(Button, { variant: 'ghost', size: 'icon-xs', onClick: () => invalidateAll(), 'aria-label': t('refresh'), children: jsx(icons.RefreshCw, { className: 'size-3.5' }) }),
         ],
       }),
@@ -1225,7 +1223,7 @@ function BoardPage() {
   return jsxs('div', {
     className: 'flex h-full min-h-0 flex-col',
     children: [
-      jsx(BoardHeader, { profile, overview: overview.data, t }),
+      jsx(BoardHeader, { profile, overview: overview.data, pendingTotal, onPending: () => switchTab('pending'), t }),
       jsx(Separator, {}),
       jsxs(Tabs, {
         value: tab,
@@ -1315,7 +1313,8 @@ const ZH = {
   clearBasket: '清空',
   removeMember: '移出篮子',
   packToast: n => `已复制 ${n} 条命令：粘贴到聊天后逐条发送`,
-  packAllHint: '已含该子系统全部待批：命令包为单条 all',
+  pendingBadge: '待批准',
+  pendingBadgeHint: n => `${n} 条记忆或技能写入待批准：点开待批准页审查，复制命令后逐条发送`,
   copiedToast: cmd => `已复制：${cmd}`,
   stagedToast: id => `门禁开启：已暂存为待批 ${id}，请在聊天用对应 approve 命令批准`,
   opsReadHint: '只读审查：操作明细与 diff',
@@ -1369,7 +1368,7 @@ const ZH = {
   restoreVersion: '恢复到此变更前',
   confirmRestore: '按快照重建涉及的目标，确定？',
   restoreHint: '把涉及目标还原到变更前快照；此后已有新变更则拒绝恢复。门禁开启时先暂存待批',
-  incompatibleRestore: '与当前状态不兼容：此后已有新变更，恢复被拒绝以保护新内容',
+  incompatibleRestore: '与当前状态不兼容：快照之后已有新变更、删除或无法精确恢复的成员，整单恢复被拒绝',
   restoredToast: '已恢复',
   actorUser: '面板',
   actorAgent: '代理',
@@ -1454,7 +1453,8 @@ const EN = {
   clearBasket: 'Clear',
   removeMember: 'Remove from basket',
   packToast: n => `Copied ${n} commands: paste in chat and send one by one`,
-  packAllHint: 'Covers all pending of this subsystem: pack is a single all command',
+  pendingBadge: 'pending',
+  pendingBadgeHint: n => `${n} memory or skill writes await approval: open the Pending tab, review, then copy and send one command per message`,
   copiedToast: cmd => `Copied: ${cmd}`,
   stagedToast: id => `Gate on: staged as pending ${id}; approve it in chat with the matching approve command`,
   opsReadHint: 'Read-only review: operations and diffs',
@@ -1508,7 +1508,7 @@ const EN = {
   restoreVersion: 'Restore to before this change',
   confirmRestore: 'Rebuild the touched targets from the snapshot. Continue?',
   restoreHint: 'Touched targets go back to their before snapshot; newer changes refuse the restore. With a gate on it stages first',
-  incompatibleRestore: 'Incompatible record: newer changes exist; restore refused to protect them',
+  incompatibleRestore: 'Incompatible record: newer changes, deletions, or members that cannot be restored exactly exist; the whole restore is refused',
   restoredToast: 'Restored',
   actorUser: 'Board',
   actorAgent: 'Agent',

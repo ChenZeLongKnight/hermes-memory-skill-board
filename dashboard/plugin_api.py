@@ -1,6 +1,6 @@
 """Memory & Skill Board — backend API, mounted at /api/plugins/memory-skill-board/.
 
-Catalog-review compliant surface (v0.5.2):
+Catalog-review compliant surface (v0.6.0):
 
   * ZERO private Hermes imports except ONE disclosed store binding: the
     published memory dispatch contract requires the caller to inject a live
@@ -46,7 +46,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 PLUGIN_ID = "memory-skill-board"
-VERSION = "0.5.2"
+VERSION = "0.6.0"
 
 _JOURNAL_LOCK = threading.Lock()
 _MAX_JOURNAL_BYTES = 2 * 1024 * 1024
@@ -915,9 +915,12 @@ def history_diff(source: str = Query(...), id: str = Query(...)):
 @_endpoint
 def history_restore(body: RestoreBody):
     """Restore typed per-target snapshots with conflict checks. Incompatible
-    records (live state drifted from the recorded after-state) are refused;
-    there is no force path. The rebuild goes through the published tool
-    registry, so with a gate on it stages for a Hermes-surface decision."""
+    records (live state drifted from the recorded after-state, including later
+    deletions) are refused. Every target and snapshot blob is pre-validated
+    before any dispatch: a missing blob, an out-of-contract path, or bytes that
+    cannot be restored exactly refuse the whole record — never a partial
+    restore. There is no force path. The rebuild goes through the published
+    tool registry, so with a gate on it stages for a Hermes-surface decision."""
     if body.source == "journal":
         entry = next((e for e in _journal_read() if e.get("id") == body.id), None)
         if entry is None:
@@ -962,35 +965,41 @@ def history_restore(body: RestoreBody):
         return {"ok": False, "error": "not_restorable"}
     for path, sha in after.items():
         p = Path(path)
-        if p.exists() and _sha(p) != sha:
+        if not p.exists():
+            return {"ok": False, "error": "missing_after_state",
+                    "message": f"{_path_label(path)} was deleted after this record; restore refused"}
+        if _sha(p) != sha:
             return {"ok": False, "error": "changed_since",
                     "message": f"{_path_label(path)} changed after this record; restore refused"}
     for path in before:
         if path not in after and Path(path).exists():
             return {"ok": False, "error": "changed_since",
                     "message": f"{_path_label(path)} was recreated after this record; restore refused"}
-    ops, skipped = [], []
-    # the published skill_manage contract only writes supporting files under
-    # these dirs; anything else in an old snapshot is refused, not raw-written
+    # Pre-validate every member before any dispatch: all-or-nothing. A member
+    # outside the published contract, missing its blob, or not byte-exactly
+    # restorable refuses the whole record instead of being skipped.
     allowed_dirs = ("assets/", "references/", "scripts/", "templates/")
+    problems, planned = [], []
     for path, sha in before.items():
         p = Path(path)
         try:
             rel = p.resolve().relative_to(d.resolve()).as_posix()
         except ValueError:
-            skipped.append(_path_label(path))
+            problems.append(f"{_path_label(path)}: outside the skill package")
+            continue
+        if rel != "SKILL.md" and not rel.startswith(allowed_dirs):
+            problems.append(f"{rel}: outside the published skill_manage contract")
             continue
         data = _read_blob(sha) if sha else None
         if data is None:
-            skipped.append(_path_label(path))
+            problems.append(f"{rel}: snapshot blob missing")
             continue
-        content = data.decode("utf-8", errors="replace")
-        if rel == "SKILL.md":
-            ops.append({"action": "patch", "name": skill, "content": content})
-        elif rel.startswith(allowed_dirs):
-            ops.append({"action": "write_file", "name": skill, "file_path": rel, "file_content": content})
-        else:
-            skipped.append(rel)
+        try:
+            content = data.decode("utf-8")
+        except UnicodeDecodeError:
+            problems.append(f"{rel}: non-UTF-8 bytes cannot be restored exactly")
+            continue
+        planned.append(("patch" if rel == "SKILL.md" else "write_file", rel, content))
     for path in after:
         if path in before:
             continue
@@ -998,22 +1007,34 @@ def history_restore(body: RestoreBody):
         try:
             rel = p.resolve().relative_to(d.resolve()).as_posix()
         except ValueError:
+            problems.append(f"{_path_label(path)}: outside the skill package")
             continue
-        if p.exists():
-            if rel.startswith(allowed_dirs):
-                ops.append({"action": "remove_file", "name": skill, "file_path": rel})
-            else:
-                skipped.append(rel)
+        if not rel.startswith(allowed_dirs):
+            problems.append(f"{rel}: outside the published skill_manage contract")
+            continue
+        planned.append(("remove_file", rel, None))
+    if problems:
+        return {"ok": False, "error": "incompatible_restore",
+                "message": "restore refused before dispatch: " + "; ".join(problems),
+                "members": problems}
+    ops = []
+    for kind, rel, content in planned:
+        if kind == "patch":
+            ops.append({"action": "patch", "name": skill, "content": content})
+        elif kind == "write_file":
+            ops.append({"action": "write_file", "name": skill, "file_path": rel, "file_content": content})
+        else:
+            ops.append({"action": "remove_file", "name": skill, "file_path": rel})
     if not ops:
-        return {"ok": False, "error": "nothing_to_restore", "skipped": skipped}
+        return {"ok": False, "error": "nothing_to_restore"}
     result = _dispatch("skill_manage", {"action": "batch", "operations": ops})
     if not result.get("success"):
-        return {"ok": False, "error": result.get("error", "restore failed"), "skipped": skipped}
+        return {"ok": False, "error": result.get("error", "restore failed")}
     staged = bool(result.get("staged"))
     _journal_append({"actor": "user-gui", "subsystem": "skills",
                      "action": "staged" if staged else "restore",
                      "subject": skill, "summary": f"restore to ledger {body.id}",
                      "pending_id": result.get("pending_id"),
-                     "restored_from": body.id, "skipped": skipped})
+                     "restored_from": body.id})
     return {"ok": True, "staged": staged, "pending_id": result.get("pending_id"),
-            "result": result, "skipped": skipped}
+            "result": result}
