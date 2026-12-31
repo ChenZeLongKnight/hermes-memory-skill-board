@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import io
 import json
 import logging
 import re
@@ -46,7 +47,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 PLUGIN_ID = "memory-skill-board"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 _JOURNAL_LOCK = threading.Lock()
 _MAX_JOURNAL_BYTES = 2 * 1024 * 1024
@@ -376,18 +377,26 @@ def _queue_dir(subsystem: str) -> Path:
     return _home() / "pending" / subsystem
 
 
+_PENDING_ID_RE = re.compile(r"[0-9a-f]{8}")
+
+
 def _queue_records(subsystem: str) -> list[dict[str, Any]]:
+    """The records the core itself would list (approval.write_approval.list_pending):
+    the file stem must be a core pending id and the record id must equal it. Anything
+    else is skipped, so no id from outside the core's id space can reach a command."""
     d = _queue_dir(subsystem)
     if not d.exists():
         return []
     out = []
     for p in sorted(d.glob("*.json")):
+        if not _PENDING_ID_RE.fullmatch(p.stem):
+            continue
         try:
             rec = json.loads(p.read_text(encoding="utf-8-sig"))
-            if isinstance(rec, dict) and rec.get("id"):
-                out.append(rec)
         except (OSError, ValueError):
             continue
+        if isinstance(rec, dict) and rec.get("id") == p.stem:
+            out.append(rec)
     out.sort(key=lambda r: r.get("created_at", 0))
     return out
 
@@ -568,8 +577,10 @@ def _memory_drift(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[s
     return info, budget
 
 
-def _pending_record(rec: dict[str, Any]) -> dict[str, Any]:
-    subsystem = rec.get("subsystem", "")
+def _pending_record(rec: dict[str, Any], subsystem: str) -> dict[str, Any]:
+    """View of one queued record. *subsystem* is the queue directory it was read
+    from, never a field of the record, so the commands are built from the
+    directory the core resolves the id in."""
     payload = rec.get("payload") or {}
     ops = _memory_ops(payload) if subsystem == "memory" else _skill_ops(payload)
     extra: dict[str, Any] = {}
@@ -582,7 +593,7 @@ def _pending_record(rec: dict[str, Any]) -> dict[str, Any]:
             "over_budget": any(b["over"] for b in budget.values()),
             "budget": budget,
         }
-    rid = rec.get("id")
+    rid = rec["id"]
     commands = {
         "approve": f"/{subsystem} approve {rid}",
         "reject": f"/{subsystem} reject {rid}",
@@ -663,7 +674,7 @@ def pending(subsystem: str = Query("all")):
     for s in subs:
         if s not in ("memory", "skills"):
             continue
-        records.extend(_pending_record(r) for r in _queue_records(s))
+        records.extend(_pending_record(r, s) for r in _queue_records(s))
     records.sort(key=lambda r: r.get("created_at", 0))
     return {"ok": True, "records": records}
 
@@ -823,13 +834,31 @@ def _ledger_rows(limit: int = 400) -> list[dict[str, Any]]:
 
 
 def _read_blob(sha256: str) -> Optional[bytes]:
+    """Snapshot bytes, or None when the blob is missing or its digest does not
+    match its name (the core ledger's read_blob contract: a corrupt blob is no
+    blob, so a tampered snapshot can never be restored or shown as a diff)."""
     if not sha256 or not re.fullmatch(r"[0-9a-f]{64}", sha256):
         return None
     p = _home() / ".curator_backups" / "blobs" / sha256
     try:
-        return p.read_bytes() if p.exists() else None
+        data = p.read_bytes()
     except OSError:
         return None
+    return data if _sha_bytes(data) == sha256 else None
+
+
+def _text_write_bytes(content: str) -> bytes:
+    """Bytes the core's text write produces for *content*. utils.files._atomic_write
+    opens its temp file with os.fdopen(fd, "w", encoding="utf-8"), so the platform
+    newline translation applies (LF becomes CRLF on Windows) and a snapshot is only
+    byte-exactly restorable when that translation reproduces its bytes."""
+    buf = io.BytesIO()
+    wrapper = io.TextIOWrapper(buf, encoding="utf-8", newline=None)
+    wrapper.write(content)
+    wrapper.flush()
+    data = buf.getvalue()
+    wrapper.detach()
+    return data
 
 
 @router.get("/history")
@@ -917,10 +946,11 @@ def history_restore(body: RestoreBody):
     """Restore typed per-target snapshots with conflict checks. Incompatible
     records (live state drifted from the recorded after-state, including later
     deletions) are refused. Every target and snapshot blob is pre-validated
-    before any dispatch: a missing blob, an out-of-contract path, or bytes that
-    cannot be restored exactly refuse the whole record — never a partial
-    restore. There is no force path. The rebuild goes through the published
-    tool registry, so with a gate on it stages for a Hermes-surface decision."""
+    before any dispatch: a missing or corrupt blob, an out-of-contract path, or
+    bytes the published text write cannot reproduce exactly refuse the whole
+    record — never a partial restore. There is no force path. The rebuild goes
+    through the published tool registry, so with a gate on it stages for a
+    Hermes-surface decision."""
     if body.source == "journal":
         entry = next((e for e in _journal_read() if e.get("id") == body.id), None)
         if entry is None:
@@ -992,12 +1022,18 @@ def history_restore(body: RestoreBody):
             continue
         data = _read_blob(sha) if sha else None
         if data is None:
-            problems.append(f"{rel}: snapshot blob missing")
+            problems.append(f"{rel}: snapshot blob missing or corrupt")
             continue
         try:
             content = data.decode("utf-8")
         except UnicodeDecodeError:
             problems.append(f"{rel}: non-UTF-8 bytes cannot be restored exactly")
+            continue
+        # The core writes text through a platform newline translation, so undo that
+        # here and keep only the content the write reproduces byte for byte.
+        content = content.replace("\r\n", "\n")
+        if _text_write_bytes(content) != data:
+            problems.append(f"{rel}: snapshot bytes cannot be reproduced by the published text write")
             continue
         planned.append(("patch" if rel == "SKILL.md" else "write_file", rel, content))
     for path in after:

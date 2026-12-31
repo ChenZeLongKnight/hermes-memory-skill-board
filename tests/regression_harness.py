@@ -10,10 +10,13 @@ read or written. Covers the catalog-review requirements:
   * edit-base and restore conflict refusal (changed_on_disk / changed_since);
   * a later deletion of an after-state target refuses the restore;
   * a multi-file restore with one incompatible member (binary blob, missing
-    blob, out-of-contract path) refuses the WHOLE record before dispatch;
-  * a compatible restore still applies;
+    blob, corrupt blob, out-of-contract path, bytes the published text write
+    cannot reproduce) refuses the WHOLE record before dispatch;
+  * a compatible restore still applies, byte-exactly;
   * copied basket packs preserve explicit record IDs: a record queued after
-    the pack was captured is not swept into it (no `all` collapse upstream).
+    the pack was captured is not swept into it (no `all` collapse upstream);
+  * records outside the core's pending id space are never listed, so no id
+    from outside it can reach a copied command.
 """
 import hashlib
 import importlib.util
@@ -76,13 +79,18 @@ def disk_snapshot():
 
 
 # ---------------------------------------------------------------- fixtures
+def native(text: str) -> bytes:
+    """*text* as the core's text write leaves it on this platform."""
+    return text.replace("\n", os.linesep).encode("utf-8")
+
+
 SKILL = HOME / "skills" / "demo" / "SKILL.md"
 ASSET = HOME / "skills" / "demo" / "assets" / "a.txt"
 SKILL.parent.mkdir(parents=True, exist_ok=True)
 ASSET.parent.mkdir(parents=True, exist_ok=True)
-skill_v1 = b"---\nname: demo\ndescription: d1\n---\nbody v1\n"
-skill_v2 = b"---\nname: demo\ndescription: d1\n---\nbody v2\n"
-a_v1, a_v2, a_v3 = b"alpha v1\n", b"alpha v2\n", b"alpha v3\n"
+skill_v1 = native("---\nname: demo\ndescription: d1\n---\nbody v1\n")
+skill_v2 = native("---\nname: demo\ndescription: d1\n---\nbody v2\n")
+a_v1, a_v2, a_v3 = native("alpha v1\n"), native("alpha v2\n"), native("alpha v3\n")
 bin_bytes = b"\xff\xfe\x00binary"
 SKILL.write_bytes(skill_v2)
 ASSET.write_bytes(a_v2)
@@ -94,7 +102,11 @@ ledger_append({
 })
 queue_dir = HOME / "pending" / "memory"
 queue_dir.mkdir(parents=True, exist_ok=True)
-(queue_dir / "r1.json").write_text(json.dumps({"id": "r1", "created_at": 1}), encoding="utf-8")
+R1, R2 = "a1b2c3d4", "e5f60718"  # core pending ids: 8 hex chars, file stem == record id
+(queue_dir / f"{R1}.json").write_text(json.dumps({
+    "id": R1, "subsystem": "memory", "created_at": 1,
+    "payload": {"action": "add", "target": "memory", "content": "note"},
+}), encoding="utf-8")
 q_before = queue_snapshot()
 
 # ---------------------------------------------------------------- 1. surfaces
@@ -167,21 +179,70 @@ check("no partial restore on out-of-contract member", disk_snapshot() == snap)
 # ---------------------------------------------------------------- 6. compatible restore still applies
 res = api.history_restore(api.RestoreBody(source="ledger", id="L1"))
 check("compatible restore accepted", res.get("ok") is True, str(res))
-# the core executor writes platform line endings; compare content normalized
-check("compatible restore rewrote targets",
-      SKILL.read_bytes().replace(b"\r\n", b"\n") == skill_v1
-      and ASSET.read_bytes().replace(b"\r\n", b"\n") == a_v1,
+check("compatible restore rewrote targets byte-exactly",
+      SKILL.read_bytes() == skill_v1 and ASSET.read_bytes() == a_v1,
       f"skill={SKILL.read_bytes()[:48]!r} asset={ASSET.read_bytes()[:24]!r} res={res}")
 SKILL.write_bytes(skill_v2)
 ASSET.write_bytes(a_v2)
 
+# ---------------------------------------------------------------- 6b. corrupt blob / unreproducible bytes
+CORRUPT = SKILL.parent / "assets" / "corrupt.txt"
+CORRUPT.write_bytes(native("corrupt v2\n"))
+corrupt_sha = sha(b"corrupt v1\n")
+corrupt_blob = HOME / ".curator_backups" / "blobs" / corrupt_sha
+corrupt_blob.parent.mkdir(parents=True, exist_ok=True)
+corrupt_blob.write_bytes(b"tampered")  # content no longer matches its digest
+ledger_append({
+    "id": "L5", "skill": "demo",
+    "before": [{"path": str(SKILL), "sha256": b_skill_v1}, {"path": str(CORRUPT), "sha256": corrupt_sha}],
+    "after": [{"path": str(SKILL), "sha256": sha(skill_v2)},
+              {"path": str(CORRUPT), "sha256": sha(CORRUPT.read_bytes())}],
+})
+snap = disk_snapshot()
+res = api.history_restore(api.RestoreBody(source="ledger", id="L5"))
+check("corrupt blob refuses whole restore", res.get("error") == "incompatible_restore", str(res))
+check("no partial restore on corrupt blob", disk_snapshot() == snap)
+CORRUPT.unlink()
+
+# An LF snapshot cannot come back byte-exactly where the core's text write emits CRLF.
+LF = SKILL.parent / "assets" / "lf.txt"
+LF.write_bytes(native("line one\nline two\n"))
+ledger_append({
+    "id": "L6", "skill": "demo",
+    "before": [{"path": str(SKILL), "sha256": b_skill_v1},
+               {"path": str(LF), "sha256": put_blob(b"line one\nline two\n")}],
+    "after": [{"path": str(SKILL), "sha256": sha(skill_v2)}, {"path": str(LF), "sha256": sha(LF.read_bytes())}],
+})
+snap = disk_snapshot()
+res = api.history_restore(api.RestoreBody(source="ledger", id="L6"))
+if os.linesep == "\n":
+    check("LF snapshot restores byte-exactly where the platform writes LF", res.get("ok") is True, str(res))
+else:
+    check("snapshot the platform write cannot reproduce refuses whole restore",
+          res.get("error") == "incompatible_restore", str(res))
+    check("no partial restore on unreproducible member", disk_snapshot() == snap)
+SKILL.write_bytes(skill_v2)
+ASSET.write_bytes(a_v2)
+LF.unlink()
+
 # ---------------------------------------------------------------- 7. selection preserved (review point 1)
 pack_ids = [r["id"] for r in api._queue_records("memory")]
-check("pack captured explicit ids", pack_ids == ["r1"], str(pack_ids))
-(queue_dir / "r2.json").write_text(json.dumps({"id": "r2", "created_at": 2}), encoding="utf-8")
+check("pack captured explicit ids", pack_ids == [R1], str(pack_ids))
+(queue_dir / f"{R2}.json").write_text(json.dumps({
+    "id": R2, "subsystem": "memory", "created_at": 2,
+    "payload": {"action": "add", "target": "memory", "content": "later"},
+}), encoding="utf-8")
 later_ids = [r["id"] for r in api._queue_records("memory")]
-check("later arrival visible as pending", "r2" in later_ids)
-check("later arrival not in captured pack", "r2" not in pack_ids)
+check("later arrival visible as pending", R2 in later_ids)
+check("later arrival not in captured pack", R2 not in pack_ids)
+# Records the core would not list (bad id shape, id != file stem) never reach a command.
+(queue_dir / "not-an-id.json").write_text(json.dumps({"id": "not-an-id", "created_at": 3}), encoding="utf-8")
+(queue_dir / "deadbeef.json").write_text(json.dumps({"id": "0badc0de", "created_at": 4}), encoding="utf-8")
+listed = [r["id"] for r in api._queue_records("memory")]
+check("records outside the core id space are not listed", listed == [R1, R2], str(listed))
+check("pack command carries the explicit id",
+      api._pending_record(api._queue_records("memory")[0], "memory")["commands"]["approve"]
+      == f"/memory approve {R1}")
 js = (ROOT / "desktop" / "plugin.js").read_text(encoding="utf-8")
 check("pack builder emits no all collapse", "${verb} all" not in js and "approve all`" not in js)
 check("pack builder lists per-id commands", "`/${sub} ${verb} ${id}`" in js)
@@ -189,8 +250,9 @@ check("pack builder lists per-id commands", "`/${sub} ${verb} ${id}`" in js)
 # ---------------------------------------------------------------- 8. queue untouched by the plugin
 final_q = queue_snapshot()
 check("pending queue files untouched",
-      set(final_q) == {"memory/r1.json", "memory/r2.json"}
-      and final_q.get("memory/r1.json") == q_before.get("memory/r1.json"),
+      set(final_q) == {f"memory/{R1}.json", f"memory/{R2}.json",
+                       "memory/not-an-id.json", "memory/deadbeef.json"}
+      and final_q.get(f"memory/{R1}.json") == q_before.get(f"memory/{R1}.json"),
       str(sorted(final_q)))
 
 print(f"\n{len(PASS)} passed, {len(FAIL)} failed")

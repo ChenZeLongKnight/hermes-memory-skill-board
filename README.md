@@ -11,7 +11,7 @@ English | [中文说明](#中文说明)
 1. Pending review. Every staged memory or skill write appears as a read only record with a per operation diff. Each record carries copy ready commands such as `/memory approve <id>`, `/skills reject <id>`, and `/skills diff <id>`. Records can also be ticked into an approve basket and a reject basket on the right, one by one or with a basket-header button that adds the whole listed batch at once; one click copies the whole command pack. Every pack lists explicit record IDs, even for a complete selection, so a write queued between copying and sending can never be swept into the decision. You make the decision in Hermes chat or the CLI, exactly like the official flow; the board never decides for you, and a copied pack is still sent by you one command per message. A red count badge at the top right of the board (and the status bar chip) shows how many writes await approval; clicking it jumps to the Pending tab.
 2. Memory editor. View both builtin memory targets with character budget gauges. Add, replace, or remove entries through the public tool registry. Every edit freezes a hash of the on disk base it was reviewed against; if the file changed since, the save is refused as a conflict instead of overwriting. With the write gate on, edits are staged by the core and the board shows the new pending id plus its approve command.
 3. Skill manager. Browse skill packages and their sub files. Read source or rendered preview, edit files, create new skills, or delete, all through published APIs. Supporting file writes follow the core contract and are limited to `assets/`, `references/`, `scripts/`, and `templates/`. Skill frontmatter is YAML checked on save. Gate on writes are staged with an approve command, same as memory.
-4. History. A unified timeline built from the skill curator ledger and the plugin's own memory journal. Open any change as a diff and restore typed per target snapshots. Restores pre-validate every target and every snapshot blob before any dispatch: a target that changed or was deleted after the snapshot, a missing blob, or a member that cannot be restored byte-exactly through the published contract refuses the whole record. There is no force option and no partial restore.
+4. History. A unified timeline built from the skill curator ledger and the plugin's own memory journal. Open any change as a diff and restore typed per target snapshots. Restores pre-validate every target and every snapshot blob before any dispatch: a target that changed or was deleted after the snapshot, a missing or corrupt blob, or a member whose bytes the published text write cannot land exactly refuses the whole record. There is no force option and no partial restore.
 5. Write gates. Read only badges show `memory.write_approval` and `skills.write_approval` per profile, with copy ready toggle commands (`/memory approval on|off`, `/skills approval on|off`). Toggling happens on Hermes surfaces, not in the plugin.
 
 ## Design guarantees
@@ -52,7 +52,7 @@ English | [中文说明](#中文说明)
 
 ## Tests
 
-`python tests/regression_harness.py` (Hermes-enabled interpreter) runs an isolated regression suite against a temporary HERMES_HOME: removed approval routes, untouched queue files, edit-base and restore conflict refusal, later-deletion refusal, whole-record refusal for binary / missing-blob / out-of-contract snapshot members, compatible restore application, and explicit-id basket packs that cannot sweep later arrivals.
+`python tests/regression_harness.py` (Hermes-enabled interpreter) runs an isolated regression suite against a temporary HERMES_HOME: removed approval routes, untouched queue files, edit-base and restore conflict refusal, later-deletion refusal, whole-record refusal for binary / missing-blob / corrupt-blob / out-of-contract / unreproducible snapshot members, byte-exact compatible restore, explicit-id basket packs that cannot sweep later arrivals, and records outside the core pending id space never reaching a command.
 
 ## 中文说明
 
@@ -61,7 +61,7 @@ Hermes 桌面端的记忆与技能审查看板插件。左侧功能栏直接进�
 1. 待批准。后台模型暂存的每一条记忆或技能写入都以只读记录列出，逐操作展示 diff。每条记录带可复制命令，如 `/memory approve <id>`、`/skills reject <id>`、`/skills diff <id>`。记录还可勾选入右侧批准篮与拒绝篮（逐条勾选，或篮顶按钮一键全部入篮），一键复制整组命令包。命令包永远列显式记录 ID，全选也不例外，复制与发送之间新入队的写入不会被扫进决定。决定在 Hermes 聊天或命令行做出，与官方流程完全一致；看板不代为批准，命令包仍由你逐条发送。页头右上角红色计数徽章与状态栏芯片同步显示待批数，点击徽章直达待批准页。
 2. 记忆。查看两类内置记忆的字符预算占用，经公共工具注册表新增、替换、删除条目。每次编辑冻结所审查磁盘基线的哈希；基线此后被改动则拒绝保存并提示冲突，不会静默覆盖。门禁开启时编辑由核心暂存，看板给出新待批 ID 与批准命令。
 3. 技能。浏览技能包与子文件，源码与渲染预览切换，经公共 API 编辑、新建、删除。支撑文件写入遵循核心契约，仅限 `assets/`、`references/`、`scripts/`、`templates/` 四目录。frontmatter 保存时做 YAML 校验。门禁开启时同样暂存并给出批准命令。
-4. 历史。合并技能审计账本与插件记忆日志的时间线，任意变更可看 diff，恢复按目标类型化快照执行：dispatch 前逐目标、逐 blob 预校验，快照之后被改动或删除的目标、缺失的 blob、无法经公共契约字节级精确恢复的成员，一律整单拒绝。无强制选项，也无部分恢复。
+4. 历史。合并技能审计账本与插件记忆日志的时间线，任意变更可看 diff，恢复按目标类型化快照执行：dispatch 前逐目标、逐 blob 预校验，快照之后被改动或删除的目标、缺失或损坏的 blob、公共文本写入无法原样落盘的成员，一律整单拒绝。无强制选项，也无部分恢复。
 5. 门禁。只读徽章按 profile 展示记忆与技能写入审批状态，附可复制的切换命令（`/memory approval on|off`、`/skills approval on|off`）。切换在 Hermes 表面完成，插件不代改。
 
 安装步骤与英文部分一致：复制到 root 与各 profile 的 `plugins/` 目录，逐 profile 执行 `hermes plugins enable memory-skill-board`，再在桌面端 设置 → 插件 中打开开关（统一包插件桌面端默认关闭，这是 Hermes 的安全机制，只需开启一次）。
