@@ -1185,6 +1185,15 @@ function BoardHeader({ profile, overview, pendingTotal, onPending, t }) {
               profile || 'default',
             ],
           }),
+        ],
+      }),
+      // The window controls sit fixed over the top-right corner, so right-aligned actions stay off the first row.
+      jsxs('div', {
+        className: 'flex flex-wrap items-center gap-4',
+        children: [
+          jsx(GateRow, { label: t('gateMemory'), hint: t('gateHint'), on: !!gates.memory, command: gates.memory ? '/memory approval off' : '/memory approval on', t }),
+          jsx(GateRow, { label: t('gateSkills'), hint: t('gateHint'), on: !!gates.skills, command: gates.skills ? '/skills approval off' : '/skills approval on', t }),
+          jsx(GateRow, { label: t('gateReview'), hint: t('gateReviewHint'), on: reviewOn, command: 'hermes config set auxiliary.background_review.enabled ' + (reviewOn ? 'false' : 'true'), t }),
           jsx('div', { className: 'flex-1' }),
           pendingTotal > 0 ? jsx(Button, {
             variant: 'ghost', size: 'xs', onClick: onPending,
@@ -1196,14 +1205,6 @@ function BoardHeader({ profile, overview, pendingTotal, onPending, t }) {
             ] }),
           }) : null,
           jsx(Button, { variant: 'ghost', size: 'icon-xs', onClick: () => invalidateAll(), 'aria-label': t('refresh'), children: jsx(icons.RefreshCw, { className: 'size-3.5' }) }),
-        ],
-      }),
-      jsxs('div', {
-        className: 'flex flex-wrap items-center gap-4',
-        children: [
-          jsx(GateRow, { label: t('gateMemory'), hint: t('gateHint'), on: !!gates.memory, command: gates.memory ? '/memory approval off' : '/memory approval on', t }),
-          jsx(GateRow, { label: t('gateSkills'), hint: t('gateHint'), on: !!gates.skills, command: gates.skills ? '/skills approval off' : '/skills approval on', t }),
-          jsx(GateRow, { label: t('gateReview'), hint: t('gateReviewHint'), on: reviewOn, command: 'hermes config set auxiliary.background_review.enabled ' + (reviewOn ? 'false' : 'true'), t }),
         ],
       }),
     ],
