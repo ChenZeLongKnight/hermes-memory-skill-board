@@ -13,6 +13,8 @@ read or written. Covers the catalog-review requirements:
     blob, corrupt blob, out-of-contract path, bytes the published text write
     cannot reproduce) refuses the WHOLE record before dispatch;
   * a compatible restore still applies, byte-exactly;
+  * a record that could never be restored (out-of-contract member) is not
+    advertised as restorable in the history list or the diff;
   * copied basket packs preserve explicit record IDs: a record queued after
     the pack was captured is not swept into it (no `all` collapse upstream);
   * records outside the core's pending id space are never listed, so no id
@@ -22,6 +24,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -176,6 +179,19 @@ res = api.history_restore(api.RestoreBody(source="ledger", id="L4"))
 check("out-of-contract member refuses whole restore", res.get("error") == "incompatible_restore", str(res))
 check("no partial restore on out-of-contract member", disk_snapshot() == snap)
 
+# A record that could never be restored is not advertised as restorable.
+rows = api.history(subsystem="skills", q="", limit=150)["rows"]
+row = next(r for r in rows if r["id"] == "L4")
+check("out-of-contract member marks the row not restorable",
+      row["restorable"] is False and any("notes.txt" in b for b in row["restore_blockers"]), str(row))
+row = next(r for r in rows if r["id"] == "L1")
+check("compatible row stays restorable", row["restorable"] is True and not row["restore_blockers"], str(row))
+det = api.history_diff(source="ledger", id="L4")
+check("out-of-contract member hides the restore action",
+      det.get("restorable") is False
+      and any("notes.txt" in b for b in det.get("restore_blockers") or []),
+      str(det.get("restore_blockers")))
+
 # ---------------------------------------------------------------- 6. compatible restore still applies
 res = api.history_restore(api.RestoreBody(source="ledger", id="L1"))
 check("compatible restore accepted", res.get("ok") is True, str(res))
@@ -227,7 +243,13 @@ LF.unlink()
 
 # ---------------------------------------------------------------- 7. selection preserved (review point 1)
 pack_ids = [r["id"] for r in api._queue_records("memory")]
+pack_cmds = [c for r in api._queue_records("memory")
+             for c in api._pending_record(r, "memory")["commands"].values()]
 check("pack captured explicit ids", pack_ids == [R1], str(pack_ids))
+check("captured pack commands carry only explicit core ids",
+      pack_cmds and all(re.fullmatch(r"/(memory|skills) (approve|reject|diff) [0-9a-f]{8}", c)
+                        for c in pack_cmds),
+      str(pack_cmds))
 (queue_dir / f"{R2}.json").write_text(json.dumps({
     "id": R2, "subsystem": "memory", "created_at": 2,
     "payload": {"action": "add", "target": "memory", "content": "later"},
@@ -235,6 +257,8 @@ check("pack captured explicit ids", pack_ids == [R1], str(pack_ids))
 later_ids = [r["id"] for r in api._queue_records("memory")]
 check("later arrival visible as pending", R2 in later_ids)
 check("later arrival not in captured pack", R2 not in pack_ids)
+check("later arrival absent from captured commands",
+      not any(R2 in c for c in pack_cmds), str(pack_cmds))
 # Records the core would not list (bad id shape, id != file stem) never reach a command.
 (queue_dir / "not-an-id.json").write_text(json.dumps({"id": "not-an-id", "created_at": 3}), encoding="utf-8")
 (queue_dir / "deadbeef.json").write_text(json.dumps({"id": "0badc0de", "created_at": 4}), encoding="utf-8")

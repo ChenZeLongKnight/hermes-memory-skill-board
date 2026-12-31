@@ -673,13 +673,13 @@ function provenanceBadge(skill, t) {
   return jsx(Badge, { variant: 'muted', size: 'xs', children: t('provenanceUser') })
 }
 
-function SkillDetail({ skill, t, onChanged }) {
+function SkillDetail({ skill, profile, t, onChanged }) {
   const [file, setFile] = useState('SKILL.md')
   const [mode, setMode] = useState('source') // source | preview | edit
   const [draft, setDraft] = useState('')
   const [busy, setBusy] = useState(false)
   const [ask, confirmNode] = useConfirm()
-  const fileQuery = useBoardQuery(skill.name, ['skill-file', skill.name, file],
+  const fileQuery = useBoardQuery(profile, ['skill-file', skill.name, file],
     '/skills/file?name=' + encodeURIComponent(skill.name) + '&path=' + encodeURIComponent(file))
   const fileData = fileQuery.data
 
@@ -932,7 +932,7 @@ function SkillsTab({ profile, t }) {
         ],
       }),
       current
-        ? jsx(SkillDetail, { skill: current, t, onChanged: () => setSelected(null) }, current.name)
+        ? jsx(SkillDetail, { skill: current, profile, t, onChanged: () => setSelected(null) }, current.name)
         : jsx('div', { className: 'flex flex-1 items-center justify-center', children: jsx(EmptyState, { title: t('skillsEmpty') }) }),
       jsx(Dialog, {
         open: createOpen,
@@ -1132,6 +1132,12 @@ function HistoryTab({ profile, t }) {
                             : null,
                         ],
                       }),
+                      (diff.restore_blockers || []).length
+                        ? jsx('div', {
+                            className: 'px-4 pb-2 text-[0.68rem] text-(--ui-text-tertiary)',
+                            children: t('restoreBlocked') + ' ' + diff.restore_blockers.join('; '),
+                          })
+                        : null,
                       jsx(Separator, {}),
                       jsx('div', {
                         className: 'min-h-0 flex-1 overflow-auto p-3',
@@ -1367,6 +1373,7 @@ const ZH = {
   historyPickHint: '左侧时间线点开即可查看前后 diff',
   searchHistory: '搜索技能或主题',
   restoreVersion: '恢复到此变更前',
+  restoreBlocked: '不可恢复：',
   confirmRestore: '按快照重建涉及的目标，确定？',
   restoreHint: '把涉及目标还原到变更前快照；此后已有新变更则拒绝恢复。门禁开启时先暂存待批',
   incompatibleRestore: '与当前状态不兼容：快照之后已有新变更、删除或无法精确恢复的成员，整单恢复被拒绝',
@@ -1507,6 +1514,7 @@ const EN = {
   historyPickHint: 'Open a timeline row to see its before/after diff',
   searchHistory: 'Search skill or subject',
   restoreVersion: 'Restore to before this change',
+  restoreBlocked: 'Not restorable: ',
   confirmRestore: 'Rebuild the touched targets from the snapshot. Continue?',
   restoreHint: 'Touched targets go back to their before snapshot; newer changes refuse the restore. With a gate on it stages first',
   incompatibleRestore: 'Incompatible record: newer changes, deletions, or members that cannot be restored exactly exist; the whole restore is refused',

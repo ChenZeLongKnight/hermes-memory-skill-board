@@ -47,7 +47,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 PLUGIN_ID = "memory-skill-board"
-VERSION = "0.6.2"
+VERSION = "0.6.3"
 
 _JOURNAL_LOCK = threading.Lock()
 _MAX_JOURNAL_BYTES = 2 * 1024 * 1024
@@ -866,14 +866,18 @@ def _text_write_bytes(content: str) -> bytes:
 def history(subsystem: str = Query("all"), q: str = Query(""), limit: int = Query(150)):
     rows: list[dict[str, Any]] = []
     if subsystem in ("all", "skills"):
+        dirs: dict[str, Optional[Path]] = {}
         for e in _ledger_rows():
+            blockers = _ledger_restore_blockers(e, dirs)
             rows.append({
                 "source": "ledger", "id": e.get("id"), "ts": e.get("ts"),
                 "subsystem": "skills", "actor": e.get("actor", ""),
                 "action": e.get("action", ""), "subject": e.get("skill", ""),
                 "summary": f"{e.get('action', '')} {e.get('skill', '')}".strip(),
                 "files_before": len(e.get("before") or []), "files_after": len(e.get("after") or []),
-                "restorable": bool(e.get("before")) and e.get("action") != "pre-rollback",
+                "restorable": (bool(e.get("before")) and e.get("action") != "pre-rollback"
+                               and not blockers),
+                "restore_blockers": blockers,
             })
     for e in _journal_read():
         if subsystem != "all" and e.get("subsystem") != subsystem:
@@ -900,6 +904,36 @@ def _path_label(path: str) -> str:
         return Path(path).name
 
 
+_ALLOWED_RESTORE_DIRS = ("assets/", "references/", "scripts/", "templates/")
+
+
+def _ledger_restore_blockers(entry: dict[str, Any], dirs: dict[str, Optional[Path]]) -> list[str]:
+    """Why a restore of this ledger row would be refused before dispatch, from the cheap
+    checks only: the package must still exist and every snapshot member must sit inside the
+    published skill_manage contract. Blob and byte-exactness checks stay in the restore,
+    which still refuses the whole record when any of them fails."""
+    skill = entry.get("skill", "")
+    if skill not in dirs:
+        dirs[skill] = _find_skill_dir(skill)
+    d = dirs[skill]
+    if d is None:
+        return [f"skill '{skill}' no longer exists in this profile"]
+    out: list[str] = []
+    for key in ("before", "after"):
+        for member in entry.get(key) or []:
+            path = member.get("path") if isinstance(member, dict) else None
+            if not path:
+                continue
+            try:
+                rel = Path(path).resolve().relative_to(d.resolve()).as_posix()
+            except ValueError:
+                out.append(f"{_path_label(path)}: outside the skill package")
+                continue
+            if rel != "SKILL.md" and not rel.startswith(_ALLOWED_RESTORE_DIRS):
+                out.append(f"{rel}: outside the published skill_manage contract")
+    return out
+
+
 @router.get("/history/diff")
 @_endpoint
 def history_diff(source: str = Query(...), id: str = Query(...)):
@@ -918,9 +952,12 @@ def history_diff(source: str = Query(...), id: str = Query(...)):
             label = _path_label(path)
             files.append({"path": label, "before": bt, "after": at})
             diffs.append(_unified(bt, at, label))
+        blockers = _ledger_restore_blockers(entry, {})
         return {"ok": True, "kind": "skill", "subject": entry.get("skill", ""),
                 "files": files, "diff": "\n".join(d for d in diffs if d) or "(no textual change)",
-                "restorable": bool(before) and entry.get("action") != "pre-rollback"}
+                "restorable": (bool(before) and entry.get("action") != "pre-rollback"
+                               and not blockers),
+                "restore_blockers": blockers}
     entry = next((e for e in _journal_read() if e.get("id") == id), None)
     if entry is None:
         return {"ok": False, "error": "not_found"}
